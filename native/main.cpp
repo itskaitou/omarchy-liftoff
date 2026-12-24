@@ -108,6 +108,9 @@ static int luaBind(lua_State* L) {
 
     unbind();
     const auto fingers = static_cast<uint32_t>(n);
+    // Whatever had the swipe makes way; often nothing did. Unsetting it in the
+    // config would put an error on the screen in that case, even inside pcall.
+    (void)g_pTrackpadGestures->removeGesture(fingers, TRACKPAD_GESTURE_DIR_UP, Input::HL_MODIFIER_NONE, 1.F, false);
     const auto added   = g_pTrackpadGestures->addGesture(makeUnique<CLiftoffGesture>(), fingers, TRACKPAD_GESTURE_DIR_UP, Input::HL_MODIFIER_NONE, 1.F, false);
     if (!added) {
         lua_pushnil(L);
