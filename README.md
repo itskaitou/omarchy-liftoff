@@ -7,7 +7,7 @@ A live window overview for [Omarchy](https://omarchy.org). Swipe up with three f
 It is drawn in your own theme, font and wallpaper, and works with the keyboard too.
 
 <p align="center">
-  <img src="assets/demo.webp" alt="Swiping up, clicking a window, searching by typing, dragging a window to a new workspace, and the strip and spread views">
+  <img src="assets/demo.webp" alt="Swiping up, clicking a window, finding one by typing, and dragging a window beside another">
 </p>
 
 ## Install
@@ -75,4 +75,4 @@ node --test tests/lib.test.mjs
 cmake -S native -B build && cmake --build build && ctest --test-dir build
 ```
 
-MIT licensed. The pictures show Omarchy's own Tokyo Night theme and wallpapers.
+MIT licensed. The pictures show the Pistachio theme, and a wallpaper from Omarchy's Tokyo Night.
