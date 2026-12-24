@@ -49,7 +49,7 @@ Item {
       Timer {
         interval: parent.lost ? 30 : 400
         repeat: true
-        running: parent.toplevel !== null && !parent.hasContent && parent.tries < 10
+        running: parent.toplevel !== null && !root.parting[parent.windowId] && !parent.hasContent && parent.tries < 10
         onTriggered: { parent.tries++; parent.lost = false; parent.renew() }
       }
       paintCursor: false
@@ -181,15 +181,34 @@ Item {
     Hyprland.dispatch("function() " + s + "hl.dispatch(hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })) end")
   }
 
-  function closeWindow(id) { var t = target(id); if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })") }
+  // A window's picture stops before the window goes: asking Hyprland (0.57) for a
+  // picture of one that closed a moment ago ends the connection, and with it the
+  // whole shell. Stopped for a while after too, for one that is slow to close.
+  property var parting: ({})
+  property var leaving: []
+  function part(ids) {
+    var p = Object.assign({}, parting)
+    ids.forEach(function(id) { p[id] = true })
+    parting = p
+    leaving = leaving.concat(ids)
+    partNow.restart()
+    partOver.restart()
+  }
+  Timer {
+    id: partNow
+    interval: 50
+    onTriggered: {
+      var ids = root.leaving
+      root.leaving = []
+      ids.forEach(function(id) { var t = root.target(id); if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })") })
+    }
+  }
+  Timer { id: partOver; interval: 5000; onTriggered: root.parting = ({}) }
+  function closeWindow(id) { part([id]) }
   // Asks every window there to close, the tabs hidden in a group too. One with
   // something unsaved may ask first, and stay.
   function clearWorkspace(n) {
-    var all = root.windows().slice()
-    for (var i = 0; i < all.length; i++) {
-      var t = workspaceOf(all[i]) === n ? target(String(all[i].address)) : ""
-      if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })")
-    }
+    part(root.windows().filter(function(t) { return workspaceOf(t) === n }).map(function(t) { return String(t.address) }))
   }
 
   // Lets the native plugin claim swipes and Super + W while the overview is up. It forgets
@@ -205,6 +224,7 @@ Item {
       var name = String(event.name)
       if (name === "openwindow") delete root.gone[root.plain(String(event.data).split(",")[0])]
       if (name === "closewindow") { root.gone[root.plain(event.data)] = true; settle.restart() }
+      if (name === "configreloaded") { scrollSpeed.running = true; scrollWay.running = true }
       if (name === "liftoffswipe") {
         var p = String(event.data).split(",")
         root.swipe(p[0], Number(p[1]) || 0, Number(p[2]) || 0)
@@ -246,6 +266,7 @@ Item {
   // The grid should go along with the fingers, however slow scrolling is set.
   property real scrollFactor: 1
   Process {
+    id: scrollSpeed
     running: true
     command: ["hyprctl", "-j", "getoption", "input:touchpad:scroll_factor"]
     stdout: StdioCollector {
@@ -258,6 +279,7 @@ Item {
   // Which way up is, for fingers.
   property bool naturalScroll: true
   Process {
+    id: scrollWay
     running: true
     command: ["hyprctl", "-j", "getoption", "input:touchpad:natural_scroll"]
     stdout: StdioCollector { onStreamFinished: { try { root.naturalScroll = JSON.parse(text).bool === true } catch (e) {} } }

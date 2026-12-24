@@ -1228,7 +1228,7 @@ Item {
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
             readonly property bool carried: w !== null && root.carrying(w.ws)
             pressed: root.pressed === modelData
-            live: root.shown && root.revealed
+            live: root.shown && root.revealed && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
