@@ -15,7 +15,7 @@ Item {
   signal changed()
   signal swipe(string kind, real a, real b)
   signal toggled()
-  signal clear()  // Super + W while the overview is up
+  signal closeKey()  // Super + W while the overview is up
   signal grab(bool down) // Super + left button, over the overview
   signal focused(string id)
   signal rested() // something about the windows changed a moment ago
@@ -114,15 +114,16 @@ Item {
   // Going somewhere here must not take the pointer along: it stays where it is.
   function still(what) {
     Hyprland.dispatch("function() local at, no, ws = hl.get_cursor_pos(), hl.get_config(\"cursor.no_warps\"), hl.get_config(\"cursor.warp_on_change_workspace\") "
-      + "hl.config({ cursor = { no_warps = true, warp_on_change_workspace = 0 } }) "
+      + "local mr = hl.get_config(\"input.mouse_refocus\") hl.config({ input = { mouse_refocus = false }, cursor = { no_warps = true, warp_on_change_workspace = 0 } }) "
       + "pcall(function() " + what.map(function(w) { return "hl.dispatch(" + w + ") " }).join("") + "end) "
-      + "hl.config({ cursor = { no_warps = no, warp_on_change_workspace = ws } }) "
+      + "hl.config({ input = { mouse_refocus = mr }, cursor = { no_warps = no, warp_on_change_workspace = ws } }) "
       + "local now = hl.get_cursor_pos() if at and now and (math.abs(at.x - now.x) > 1 or math.abs(at.y - now.y) > 1) then hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y })) end end")
   }
   function focusWindow(id) {
     var t = target(id)
     if (!t) return
-    still(["hl.dsp.focus({ " + t + " })", "hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })"])
+    // Focus last: raising a window focuses whatever is under the pointer.
+    still(["hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"])
   }
   function focusWorkspace(n) {
     if (n > 0) still(["hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })"])
@@ -154,6 +155,7 @@ Item {
     Hyprland.dispatch("function() " + s + "hl.dispatch(hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })) end")
   }
 
+  function closeWindow(id) { var t = target(id); if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })") }
   // Asks every window there to close, the tabs hidden in a group too. One with
   // something unsaved may ask first, and stay.
   function clearWorkspace(n) {
@@ -181,7 +183,7 @@ Item {
         return
       }
       if (name === "activewindowv2") root.focused(String(event.data).replace(/^0x/, ""))
-      if (name === "liftoffclear") { root.clear(); return }
+      if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
       if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
@@ -223,6 +225,14 @@ Item {
         try { var n = JSON.parse(text).float; if (n >= 0.1 && n <= 5) root.scrollFactor = n } catch (e) {}
       }
     }
+  }
+
+  // Which way up is, for fingers.
+  property bool naturalScroll: true
+  Process {
+    running: true
+    command: ["hyprctl", "-j", "getoption", "input:touchpad:natural_scroll"]
+    stdout: StdioCollector { onStreamFinished: { try { root.naturalScroll = JSON.parse(text).bool === true } catch (e) {} } }
   }
 
   // hl.dsp.global("liftoff:toggle"), for a key or a plain gesture.

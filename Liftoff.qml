@@ -130,6 +130,8 @@ Item {
       if (sel && !win(sel)) sel = favourite(look)
       names()
     }, from)
+    if (closing && !win(closing)) closing = ""
+    flingOver()
   }
   Connections {
     target: root.desktop
@@ -137,7 +139,7 @@ Item {
     function onChanged() { root.follow() }
     function onToggled() { root.toggle() }
     function onRested() { root.prepare() }
-    function onClear() { root.clear() }
+    function onCloseKey() { root.closeOne() }
     function onFocused(id) { root.keep(id) }
     function onGrab(down) { if (!down) root.lift(pointer.mouseX, pointer.mouseY); else if (pointer.containsMouse) root.press(pointer.mouseX, pointer.mouseY) }
     function onSwipe(kind, a, b) {
@@ -341,6 +343,11 @@ Item {
     }
     else if (held && held.moved) d["w" + held.id] = { x: held.x - held.gx * held.nw * held.k, y: held.y - held.gy * held.nh * held.k, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
     else if (dropped) d["w" + dropped.id] = dropped.at
+    if (flung && d["p" + flung.ws]) {
+      var lift = function(k) { if (d[k]) d[k] = Object.assign({}, d[k], { y: d[k].y + flung.y, o: d[k].o * Math.max(0, Math.min(1, 1.3 + 1.3 * flung.y / flung.h)) }) }
+      lift("p" + flung.ws)
+      on(flung.ws).forEach(function(w) { lift("w" + w.id) })
+    }
     disp = d
   }
   function box(k) { var d = disp[k]; return d ? { x: d.x, y: d.y, w: d.nw * d.k, h: d.nh * d.k, o: d.o } : { x: 0, y: 0, w: 0, h: 0, o: 0 } }
@@ -386,6 +393,7 @@ Item {
       }
     }
     if (target === 1 && panStep(dt)) busy = true
+    if (flingStep(dt)) busy = true
     for (var k in off) {
       var f = off[k], alive = false
       for (var i = 0; i < keys.length; i++) {
@@ -441,7 +449,7 @@ Item {
     snap = s; cur = s.cur; look = s.cur
     pan = middle(cur); panVel = 0
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
-    superDown = false; clearing = 0; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
+    superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
     sel = favourite(cur)
     revealed = false
@@ -473,7 +481,7 @@ Item {
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
     if (chosen && !chosen.id && target === 0) desktop.dropFocus()
-    going = null; again.stop(); risen = 0; gap = null; slotWas = null
+    flung = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null
     held = null; dropped = null; prefsOpen = false
     if (desktop) desktop.watching = false
     prepare()
@@ -662,6 +670,7 @@ Item {
 
   // ---- selection
   function select(id) {
+    if (!superDown) closedAt = null
     if (!ring) { ring = true; ringOff = null }
     else if (id !== sel && sel && !still) {
       var a = box("w" + sel), b = box("w" + id), z = ringOff, n = { v: {} }
@@ -781,22 +790,98 @@ Item {
   }
   function atPlus(x, y) { return disp.plus && disp.plus.o > 0.5 && inside(box("plus"), x, y) }
 
-  // Super + W closes everything on the workspace under the pointer. While Super
-  // is down that workspace is marked, so it is plain what would go.
+  // Super + W closes the window you point at, or the one the arrow keys chose.
   property bool superDown: false
+  onSuperDownChanged: if (superDown && !ring && target === 1 && !held) { var w = toClose(); if (w) select(w.id) }
+  property string closing: ""
+  property var closedAt: null
+  function toClose() {
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen) return null
+    if (ring && win(sel) && !closedAt) return win(sel)
+    var x = pointer.mouseX, y = pointer.mouseY, w = pointer.containsMouse ? windowAt(x, y) : null
+    // Pressed again without moving, it goes on in that workspace, never in another
+    // that slid under the pointer.
+    if (closedAt && closedAt.key) return null
+    if (w && closedAt && Math.hypot(x - closedAt.x, y - closedAt.y) < 8 && w.ws !== closedAt.ws) return null
+    return w
+  }
+  function closeOne() {
+    var w = toClose()
+    if (!w || w.id === closing) return
+    closing = w.id
+    var seen = pointer.containsMouse ? windowAt(pointer.mouseX, pointer.mouseY) : null
+    closedAt = { x: pointer.mouseX, y: pointer.mouseY, ws: w.ws, key: !seen || seen.id !== w.id }
+    ring = false
+    closeGiveUp.restart()
+    desktop.closeWindow(w.id)
+    desktop.refresh()
+  }
+  Timer { id: closeGiveUp; interval: 1500; onTriggered: root.closing = "" }
+
+  // Two fingers up on a workspace throw it away. It goes along with them, and comes
+  // back if they let go too soon, or if something on it has to ask first.
+  property var flung: null     // { ws, y, v, h, to: "" while held, "back" or "away" }
   property int clearing: 0
-  // The next workspace slides under the pointer when one goes. It is not a
-  // choice until the pointer moves, so pressing twice never clears two.
-  property var spent: null
-  readonly property int under: {
-    if (target !== 1 || p < 0.6 || held || prefsOpen || !pointer.containsMouse) return 0
-    var x = pointer.mouseX, y = pointer.mouseY
-    return spent && Math.hypot(x - spent.x, y - spent.y) < 8 ? 0 : workspaceAt(x, y)
+  property string axis: ""     // what this movement of two fingers is about
+  property real axisX: 0
+  property real axisY: 0
+  property real fingerAt: 0
+  function fingers(dx, dy, ended) {
+    var now = Date.now(), dt = Math.max(6, Math.min(40, now - fingerAt)) / 1000
+    if (now - fingerAt > 150) { axis = ""; axisX = 0; axisY = 0 }
+    if (ended) { letGo(); axis = ""; axisX = 0; axisY = 0; fingerAt = 0; return }
+    fingerAt = now
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen) return
+    if (axis === "") {
+      axisX += dx; axisY += dy
+      if (Math.hypot(axisX, axisY) < 5) return
+      dx = axisX; dy = axisY
+      axis = Math.abs(dx) >= Math.abs(dy) ? "x" : "y"
+      if (axis === "y") {
+        var ws = pointer.containsMouse ? workspaceAt(pointer.mouseX, pointer.mouseY) || headAt(pointer.mouseX, pointer.mouseY) : 0
+        if (!ws || !on(ws).length || (flung && flung.to === "away")) axis = "none"
+        else flung = { ws: ws, y: flung && flung.ws === ws ? flung.y : 0, v: 0, h: raw["p" + ws].nh * raw["p" + ws].k, to: "" }
+      }
+    }
+    if (axis === "x") scroll(dx, 0, true)
+    if (axis !== "y" || !flung || flung.to) return
+    flung.v += (dy / dt - flung.v) * 0.45
+    // Down there is nothing to do: it only gives a little.
+    flung.y += flung.y > 0 || (flung.y === 0 && dy > 0) ? dy * 0.2 : dy
+    fingersGone.restart()
+    compose()
   }
-  readonly property int aimed: superDown ? under : 0
-  function clear() {
-    clearOne(under)
+  Timer { id: fingersGone; interval: 110; onTriggered: root.letGo() }
+  // In your hand, one way or the other: in front of everything else.
+  function carrying(ws) { return (held !== null && held.moved === true && held.ws === ws) || (flung !== null && flung.ws === ws) }
+  function letGo() {
+    fingersGone.stop()
+    if (!flung || flung.to) return
+    if (Date.now() - fingerAt > 90) flung.v = 0
+    var away = flung.y < -flung.h * 0.4 || (flung.y < -24 && flung.v < -600)
+    flung.to = away && flung.v < 300 ? "away" : "back"
+    axis = "none"
+    tick.start()
   }
+  function flingStep(dt) {
+    var f = flung
+    if (!f || !f.to) return false
+    var end = f.to === "away" ? -f.h * 1.2 : 0, s = still ? [0, 0] : Motion.spring(f.y - end, f.v, f.to === "away" ? 34 : 32, dt)
+    f.y = end + s[0]; f.v = s[1]
+    var there = Math.abs(s[0]) < 1 && Math.abs(s[1]) < 20
+    if (f.to === "back") { if (there) flung = null; return !there }
+    if (!f.sent && f.y < -f.h) { f.sent = true; clearOne(f.ws) }
+    return !there
+  }
+  function flingOver() {
+    var f = flung
+    if (!f || !f.sent || on(f.ws).length) return
+    // Gone, or still here because it is the one you are on: then it is there, empty.
+    var from = {}
+    if (raw["p" + f.ws]) from["p" + f.ws] = Object.assign({}, raw["p" + f.ws], { o: 0 })
+    rebase(function() { flung = null }, from)
+  }
+
   function clearOne(ws) {
     if (!ws || swiping || dropped || swapped || !on(ws).length) return
     clearing = ws
@@ -806,7 +891,10 @@ Item {
     desktop.refresh()
   }
   // Whatever is still there by then wants an answer first: show it again.
-  Timer { id: clearGiveUp; interval: 1500; onTriggered: { if (root.on(root.clearing).length) root.spent = null; root.clearing = 0 } }
+  Timer { id: clearGiveUp; interval: 1500; onTriggered: { if (root.on(root.clearing).length) { root.spent = null; if (root.flung) { root.flung.to = "back"; root.flung.sent = false; tick.start() } } root.clearing = 0 } }
+  // Where the last one was closed. The next one slides under the pointer, and is not
+  // a choice until that moves, so pressing twice never closes two.
+  property var spent: null
 
   property var dropped: null
   Timer { id: dropGiveUp; interval: 400; onTriggered: { root.dropped = null; root.follow(); root.compose() } }
@@ -833,6 +921,8 @@ Item {
     if (!h) {
       if (target !== 1 || p < 0.9) return
       var w = windowAt(x, y)
+      if (closedAt && Math.hypot(x - closedAt.x, y - closedAt.y) < 8) return
+      closedAt = null
       if (w) { if (sel !== w.id || !ring) select(w.id) }
       else if (ring && !query) ring = false
       return
@@ -1056,7 +1146,7 @@ Item {
           model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids }
           Plate {
             required property int modelData
-            z: root.held && root.held.moved && root.held.ws === modelData ? 700 : modelData === root.big ? 20 : 10
+            z: root.carrying(modelData) ? 700 : modelData === root.big ? 20 : 10
             r: root.disp["p" + modelData] || null
             area: panel.area
             screen: Qt.size(panel.width, panel.height)
@@ -1136,10 +1226,10 @@ Item {
             picture: root.desktop ? root.desktop.picture : null
             r: root.disp["w" + modelData] || null
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
-            readonly property bool carried: root.held !== null && root.held.moved === true && w !== null && root.held.ws === w.ws
+            readonly property bool carried: w !== null && root.carrying(w.ws)
             pressed: root.pressed === modelData
             live: root.shown && root.revealed
-            dimmed: w !== null && (w.ws === root.clearing || (root.query !== "" && !root.hit(w)))
+            dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
             // overview opens that hands over to the selection.
@@ -1153,7 +1243,7 @@ Item {
         Rectangle {
           // where you are
           readonly property var b: root.box("p" + root.cur)
-          z: root.held && root.held.moved && root.held.ws === root.cur ? 780 : 310
+          z: root.carrying(root.cur) ? 780 : 310
           x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
           visible: opacity > 0
           opacity: root.prefs.view === "spread" ? 0 : root.labels * b.o
@@ -1177,8 +1267,8 @@ Item {
           border.color: Commons.Color.accent
         }
         Rectangle {
-          // where a dragged window would go, or what Super + W would clear
-          readonly property int over: root.held && root.held.moved && root.held.over > 0 && root.held.over !== root.held.from ? root.held.over : root.aimed > 0 && root.on(root.aimed).length ? root.aimed : 0
+          // where a dragged window would go
+          readonly property int over: root.held && root.held.moved && root.held.over > 0 && root.held.over !== root.held.from ? root.held.over : 0
           readonly property var b: root.box("p" + over)
           z: 311
           visible: over > 0
@@ -1189,9 +1279,9 @@ Item {
         }
         Rectangle {
           id: ringBox
-          z: 320
+          z: root.flung ? 807 : 320
           visible: opacity > 0
-          opacity: root.ring && root.sel !== "" && root.target === 1 && root.p > 0.5 && root.aimed === 0 && !(root.held && root.held.moved) ? 1 : 0
+          opacity: root.ring && root.sel !== "" && root.target === 1 && root.p > 0.5 && !(root.held && root.held.moved) ? 1 : 0
           Behavior on opacity { NumberAnimation { duration: Style.duration(70) } }
           color: "transparent"
           border.width: 3
@@ -1212,7 +1302,7 @@ Item {
             readonly property var b: root.box("p" + modelData)
             readonly property bool here: modelData === root.cur
             readonly property bool hot: root.held ? root.held.ws === modelData || root.held.close === modelData : root.gripped === modelData
-            z: root.held && root.held.moved && root.held.ws === modelData ? 805 : 330
+            z: root.carrying(modelData) ? 805 : 330
             x: b.x; y: b.y - root.headH
             visible: opacity > 0
             opacity: root.labels * b.o
@@ -1281,7 +1371,7 @@ Item {
             readonly property var b: root.box("w" + modelData)
             readonly property bool below: root.prefs.view === "spread"
             readonly property bool up: root.held !== null && root.held.moved === true && root.held.id === modelData
-            z: up ? 810 : root.held && root.held.moved && w && root.held.ws === w.ws ? 806 : w && w.ws === root.big ? 345 : 340
+            z: up ? 810 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
             icon: w ? root.iconFor(w.cls) : ""
@@ -1310,7 +1400,8 @@ Item {
             var x = e.angleDelta.x, y = e.angleDelta.y
             var f = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0 || Math.max(Math.abs(x), Math.abs(y)) < 14
             var z = f ? 12 * (root.desktop && root.desktop.scrollFactor || 1) : 1
-            root.scroll(x / z, y / z, f)
+            if (!f) root.scroll(x, y, false)
+            else root.fingers(x / z, y / z * (root.desktop && root.desktop.naturalScroll === false ? -1 : 1), e.phase === Qt.ScrollEnd)
           }
           onPositionChanged: function(m) {
             if (m.x === lx && m.y === ly) return
