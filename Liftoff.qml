@@ -1559,9 +1559,11 @@ Item {
           onPressed: function(m) { root.panStop(); root.press(m.x, m.y) }
           onWheel: function(e) {
             // Qt rounds a finger's small steps to 0 px, but not in angleDelta,
-            // which is 12 to a px. A wheel's steps there are larger than that.
+            // which is 12 to a px. Fingers begin and end, a wheel does not. Nor does
+            // a pointing stick, but like fingers it has those 12, and a wheel has less.
             var x = e.angleDelta.x, y = e.angleDelta.y
-            var f = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0 || Math.max(Math.abs(x), Math.abs(y)) < 14
+            var m = Math.max(Math.abs(x), Math.abs(y)), px = Math.max(Math.abs(e.pixelDelta.x), Math.abs(e.pixelDelta.y))
+            var f = e.phase !== Qt.NoScrollPhase || m < 14 || (px > 0 && m >= 12 * (px - 0.6))
             var z = f ? 12 * (root.desktop && root.desktop.scrollFactor || 1) : 1
             if (!f) root.scroll(x, y, false)
             else root.fingers(x / z, y / z * (root.desktop && root.desktop.naturalScroll === false ? -1 : 1), e.phase === Qt.ScrollEnd)
