@@ -157,7 +157,77 @@ Item {
       on(risen).forEach(function(w) { if (out["w" + w.id]) up(out["w" + w.id]) })
       up(q)
     }
+    part(out)
     return out
+  }
+  // Where each workspace is in reading order; in the strip the large one counts
+  // where its gap is.
+  function slots(out) {
+    return ids.map(function(n) {
+      var r = prefs.view === "strip" && n === look ? out.ghost : out["p" + n]
+      return { x: r.x, y: r.y, w: r.nw * r.k, h: r.nh * r.k }
+    })
+  }
+  // A window held between two workspaces: they move apart, and a slot opens for
+  // the new one. gap is { at: place in the order, by: the neighbour, after }.
+  property var gap: null
+  property var slotWas: null
+  function part(out) {
+    out.slot = slotWas ? Object.assign({}, slotWas, { o: 0 }) : { x: 0, y: 0, k: 1, nw: 0, nh: 0, o: 0 }
+    if (!gap || !ids.length) return
+    var R = slots(out), n = R[gap.by], strip = prefs.view === "strip", g = strip ? 16 : 26, w = strip ? 62 : 84, edge = gap.after ? n.x + n.w : n.x
+    var x = Math.max(snap.area.x + 8, Math.min(snap.area.x + snap.area.w - w - 8, edge + (gap.after ? g : -g) / 2 - w / 2))
+    var right = Infinity, left = -Infinity, row = function(r) { return Math.abs(r.y - n.y) < 4 }
+    R.forEach(function(r) { if (row(r)) { if (r.x >= edge - 1) right = Math.min(right, r.x); else left = Math.max(left, r.x + r.w) } })
+    var last = gap.at === ids.length
+    if (last && out.plus.o) right = Math.min(right, out.plus.x)
+    var dr = Math.max(0, x + w + 8 - right), dl = Math.min(0, x - 8 - left)
+    ids.forEach(function(id, i) {
+      if (!row(R[i])) return
+      var d = R[i].x >= edge - 1 ? dr : dl
+      if (prefs.view === "strip" && id === look) { out.ghost.x += d; return }
+      out["p" + id].x += d
+      on(id).forEach(function(v) { out["w" + v.id].x += d })
+    })
+    if (row({ y: out.plus.y }) || last || !strip) out.plus.x += dr
+    out.slot = { x: x, y: n.y, k: 1, nw: w, nh: n.h, o: 1 }
+  }
+  function openGap(to) {
+    var same = to && gap ? to.at === gap.at && to.by === gap.by : !to && !gap
+    if (same) return
+    if (gap) slotWas = place(p).slot
+    var from = {}
+    if (to) {
+      var keep = gap
+      gap = to
+      var s = place(p).slot
+      gap = keep
+      from.slot = { x: s.x + s.nw / 2, y: s.y, k: 1, nw: 0, nh: s.nh, o: 0 }
+    }
+    rebase(function() { gap = to }, from)
+    for (var k in off) off[k].pace = 32
+  }
+  // Which workspace a held window is over, or else the gap it would open. Asked of
+  // the layout before anything moved apart, or the answer would chase itself.
+  function aimAt(x, y, own) {
+    var out = Layout.compute({ view: prefs.view, p: p, cur: cur, look: look, area: snap.area, ids: ids, wins: [] }), R = slots(out), n = -1
+    if (prefs.view === "strip") { var b = out["p" + look]; if (inside({ x: b.x, y: b.y - headH, w: b.nw * b.k, h: b.nh * b.k + headH }, x, y)) return { over: look } }
+    for (var i = 0; i < R.length; i++) {
+      var r = R[i], e = ids[i] === own ? 0 : Math.min(18, r.w * 0.1)
+      if (y < r.y - headH || y > r.y + r.h) continue
+      if (x >= r.x + e && x <= r.x + r.w - e) return { over: ids[i] }
+      if (n < 0 || x > r.x + r.w / 2) n = i
+    }
+    if (n < 0) return { over: -1, gap: { at: ids.length, by: ids.length - 1, after: true } }
+    var after = x > R[n].x + R[n].w / 2
+    return { over: -1, gap: { at: after ? n + 1 : n, by: n, after: after } }
+  }
+  // What dropping there would do. Nothing, for a window already alone right there.
+  function roomFor(h, g) {
+    var i = ids.indexOf(h.from)
+    if (h.from !== cur && on(h.from).length === 1 && (g.at === i || g.at === i + 1)) return null
+    var plan = Layout.insert(desktop.used().concat(ids), g.at ? ids[g.at - 1] : 0, g.at < ids.length ? ids[g.at] : Infinity, cur)
+    return plan && plan.moves.every(function(m) { return ids.indexOf(m[0]) !== -1 }) ? plan : null
   }
   function slope(a) {
     if (vel === 0 || still) return {}
@@ -299,7 +369,7 @@ Item {
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
-    superDown = false; clearing = 0; spent = null; risen = 0
+    superDown = false; clearing = 0; spent = null; risen = 0; gap = null; slotWas = null
     names()
     sel = favourite(cur)
     revealed = false
@@ -330,7 +400,7 @@ Item {
     mark("closed")
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
-    going = null; again.stop(); risen = 0
+    going = null; again.stop(); risen = 0; gap = null; slotWas = null
     held = null; dropped = null; prefsOpen = false
     if (desktop) desktop.watching = false
     prepare()
@@ -680,9 +750,14 @@ Item {
     h.vx += ((x - h.x) / dt - h.vx) * 0.5
     h.vy += ((y - h.y) / dt - h.vy) * 0.5
     h.t = now; h.x = x; h.y = y
-    h.over = h.ws ? slotAt(x, y) : atPlus(x, y) ? -1 : workspaceAt(x, y)
+    var aim = h.ws ? { over: slotAt(x, y) } : aimAt(x, y, h.from)
+    if (aim.gap && !roomFor(h, aim.gap)) aim = { over: 0 }
+    h.over = aim.over
     var small = raw["p" + (h.over > 0 ? h.over : h.from)].k
     h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * (h.ws ? 1.04 : 1.35) : small * 1.04
+    openGap(aim.gap || null)
+    // Small enough to sit in the slot, so you see where it is going.
+    if (gap && inside({ x: raw.slot.x - 40, y: raw.slot.y - headH, w: raw.slot.nw + 80, h: raw.slot.nh + headH }, x, y)) h.want = Math.min(small, raw.slot.nw * 0.74 / h.nw, raw.slot.nh * 0.62 / h.nh)
     held = h
     heldChanged()
     compose()
@@ -709,7 +784,8 @@ Item {
       if (inside(box("w" + h.id), x, y)) pick(h.id)
       return
     }
-    var at = resting(h), to = h.over === -1 ? desktop.freeWorkspace(cur) : h.over
+    var at = resting(h), to = h.over
+    if (to === -1 && gap) { insert(h, gap, at); return }
     if (to > 0 && to !== h.from) {
       // Hold it where it was let go until Hyprland says where it landed.
       dropped = { id: h.id, ws: to, at: at }
@@ -721,7 +797,35 @@ Item {
     }
     var f = {}
     f["w" + h.id] = at
-    rebase(function() {}, f)
+    rebase(function() { gap = null }, f)
+  }
+  // The new workspace grows out of the slot, its neighbours take their new
+  // numbers, and the window stays put until Hyprland says how it fits there.
+  function insert(h, g, at) {
+    var plan = roomFor(h, g)
+    if (!plan) { var f = {}; f["w" + h.id] = at; rebase(function() { gap = null }, f); return }
+    var map = {}, from = {}, want = {}, a = snap.area, d = disp.slot
+    plan.moves.forEach(function(m) { map[m[0]] = m[1] })
+    var now = function(n) { return map[n] || n }
+    var gone = h.from !== cur && on(h.from).length === 1 ? now(h.from) : 0
+    ids.forEach(function(n) { if (map[n]) { from["p" + map[n]] = disp["p" + n] } })
+    from["p" + plan.at] = { x: d.x, y: d.y, k: Math.max(d.nw, 8) / a.w, nw: a.w, nh: a.h, o: 1 }
+    dropped = { id: h.id, ws: plan.at, at: at }
+    dropGiveUp.restart()
+    rebase(function() {
+      gap = null; slotWas = null
+      snap = Object.assign({}, snap, {
+        cur: now(snap.cur),
+        ids: ids.map(now).filter(function(n) { return n !== gone }).concat([plan.at]).sort(function(x, y) { return x - y }),
+        wins: wins.map(function(w) { return Object.assign({}, w, { ws: w.id === h.id ? plan.at : now(w.ws) }) })
+      })
+      cur = now(cur); look = look === h.from && gone ? cur : now(look)
+    }, from)
+    wins.forEach(function(w) { if (w.id === h.id || plan.moves.some(function(m) { return m[1] === w.ws })) want[w.id] = w.ws })
+    swapped = want
+    swapGiveUp.restart()
+    desktop.insertWorkspace(plan.moves, h.id, plan.at)
+    desktop.refresh()
   }
   // Back to its own place, at the speed it was let go.
   function settle(h) {
@@ -763,7 +867,7 @@ Item {
     if (h.ws) { settle(h); return }
     var f = {}
     f["w" + h.id] = resting(h)
-    rebase(function() {}, f)
+    rebase(function() { gap = null }, f)
   }
 
   function iconFor(cls) {
@@ -859,7 +963,7 @@ Item {
         // The new-workspace slot, and in the strip the gap the large one left.
         Rectangle {
           readonly property var b: root.box("plus")
-          readonly property bool hot: (root.held && root.held.over === -1) || (!root.held && pointer.containsMouse && root.atPlus(pointer.mouseX, pointer.mouseY))
+          readonly property bool hot: (!root.held && pointer.containsMouse && root.atPlus(pointer.mouseX, pointer.mouseY))
           z: 12
           x: b.x; y: b.y; width: b.w; height: b.h
           visible: opacity > 0
@@ -873,6 +977,26 @@ Item {
             textFormat: Text.PlainText
             text: "+"
             color: parent.hot ? Commons.Color.accent : Commons.Color.foreground
+            font { family: Style.font.family; pixelSize: Style.font.iconLarge }
+          }
+        }
+        Rectangle {
+          // where a held window would get a workspace of its own
+          readonly property var b: root.box("slot")
+          z: 13
+          x: b.x; y: b.y; width: Math.max(0, b.w); height: b.h
+          visible: opacity > 0 && root.prefs.view !== "spread"
+          opacity: b.o
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.accent, 0.16)
+          border.width: 2
+          border.color: Commons.Color.accent
+          clip: true
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "+"
+            color: Commons.Color.accent
             font { family: Style.font.family; pixelSize: Style.font.iconLarge }
           }
         }

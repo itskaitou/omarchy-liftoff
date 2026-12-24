@@ -129,6 +129,15 @@ Item {
     Hyprland.dispatch("function() " + step(a, spare) + step(b, a) + step(spare, b) + "end")
   }
 
+  function used() { return Hyprland.workspaces.values.map(function(w) { return w.id }) }
+  // Renumbers workspaces to make room, then gives a window the new one.
+  function insertWorkspace(moves, id, n) {
+    var t = target(id)
+    if (!t || !(n > 0)) return
+    var s = moves.map(function(m) { return "hl.dispatch(hl.dsp.workspace.change_id({ workspace = \"" + Math.round(m[0]) + "\", id = " + Math.round(m[1]) + " })) " }).join("")
+    Hyprland.dispatch("function() " + s + "hl.dispatch(hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })) end")
+  }
+
   // Asks every window there to close, the tabs hidden in a group too. One with
   // something unsaved may ask first, and stay.
   function clearWorkspace(n) {

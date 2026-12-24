@@ -24,7 +24,7 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 | In the overview | |
 |---|---|
 | Click a window | go to it |
-| Drag a window | move it to another workspace, or onto + for a new one |
+| Drag a window | move it to another workspace. Between two, or anywhere else, it gets a new one there |
 | Drag a workspace | by the title bar that comes up when you point above it, or its wallpaper: swap it with another |
 | `Super + W` | close every window on the workspace under the pointer, as does × on its title bar |
 | Type | find a window, Enter goes to it |
