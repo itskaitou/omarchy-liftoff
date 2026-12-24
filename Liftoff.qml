@@ -338,7 +338,7 @@ Item {
       d[k] = f ? { x: r.x + f.x, y: r.y + f.y, k: r.k + f.k, nw: r.nw + f.nw, nh: r.nh + f.nh, o: Math.max(0, Math.min(1, r.o + f.o)) } : r
     }
     if (held && held.moved && held.ws) {
-      var at = d["p" + held.ws] = { x: held.x - held.gx * held.nw * held.k, y: held.y - held.gy * held.nh * held.k, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
+      var spot = heldAt(held), at = d["p" + held.ws] = { x: spot.x, y: spot.y, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
       on(held.ws).forEach(function(w) { d["w" + w.id] = { x: at.x + w.x * at.k, y: at.y + w.y * at.k, k: at.k, nw: w.w, nh: w.h, o: 1 } })
     }
     else if (held && held.moved) d["w" + held.id] = { x: held.x - held.gx * held.nw * held.k, y: held.y - held.gy * held.nh * held.k, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
@@ -409,6 +409,9 @@ Item {
       s = Motion.spring(held.k - held.want, held.vk, 38, dt)
       held.k = held.want + s[0]; held.vk = s[1]
       if (Math.abs(s[0]) > 0.0005) busy = true
+      s = still ? [0, 0] : Motion.spring(held.dock - (held.rail ? 1 : 0), held.vd, 38, dt)
+      held.dock = (held.rail ? 1 : 0) + s[0]; held.vd = s[1]
+      if (Math.abs(s[0]) > 0.002) busy = true
     }
     if (ringOff) {
       var on = false
@@ -912,7 +915,7 @@ Item {
     held = {
       id: w ? w.id : "", ws: ws, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
       gx: (x - d.x) / (d.nw * d.k), gy: (y - d.y) / (d.nh * d.k),
-      k: d.k, want: d.k, vk: 0, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
+      k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
     }
     pressed = held.id
   }
@@ -941,7 +944,30 @@ Item {
     compose()
     tick.start()
   }
+  // Every number there is, along the bottom while a workspace is held: drop it on
+  // one to give it that number. One on another monitor is not on offer.
+  readonly property var rail: {
+    var a = snap ? snap.area : { x: 0, y: 0, w: 1, h: 1 }, w = Style.space(46), g = Style.space(6), h = Style.space(42)
+    return { x: a.x + (a.w - 10 * w - 9 * g) / 2, y: a.y + a.h - h - 18, w: w, h: h, gap: g, base: Math.floor((cur - 1) / 10) * 10 }
+  }
+  function railAt(x, y) {
+    var r = rail, i = Math.floor((x - r.x + r.gap / 2) / (r.w + r.gap)), n = r.base + i + 1
+    return y >= r.y - 14 && i >= 0 && i < 10 && !desktop.elsewhere(n) ? n : 0
+  }
+  // Over the rail it sits just above it, clear of the numbers.
+  function heldAt(h) {
+    var x = h.x - h.gx * h.nw * h.k, y = h.y - h.gy * h.nh * h.k
+    return { x: x + (h.x - h.nw * h.k / 2 - x) * h.dock, y: y + (rail.y - 14 - h.nh * h.k - y) * h.dock }
+  }
   function retarget(h, x, y) {
+    h.rail = h.ws ? railAt(x, y) : 0
+    if (h.rail) {
+      h.over = ids.indexOf(h.rail) === -1 ? 0 : h.rail
+      h.want = Math.min(raw["p" + h.from].k, Style.space(190) / h.nw)
+      held = h
+      heldChanged()
+      return
+    }
     var aim = h.ws ? { over: slotAt(x, y) } : aimAt(x, y, h.from)
     if (aim.gap && !roomFor(h, aim.gap)) aim = { over: 0 }
     h.over = aim.over
@@ -966,6 +992,7 @@ Item {
     }
     if (h.ws) {
       if (!h.moved) jump(h.ws)
+      else if (h.rail && h.rail !== h.ws) swap(h.ws, h.rail)
       else if (h.over > 0 && h.over !== h.ws) swap(h.ws, h.over)
       else settle(h)
       return
@@ -1030,7 +1057,7 @@ Item {
     on(h.ws).forEach(function(w) { var d = disp["w" + w.id]; f["w" + w.id] = { x: d.x, y: d.y, k: d.k, nw: d.nw, nh: d.nh, o: 1, v: at.v } })
     rebase(function() {}, f)
   }
-  // The two trade places here at once; Hyprland follows, and is not asked where
+  // The two trade places here at once, or the one takes a number nothing had; Hyprland follows, and is not asked where
   // anything is until it has.
   property var swapped: null
   Timer { id: swapGiveUp; interval: 600; onTriggered: { root.swapped = null; root.follow() } }
@@ -1038,9 +1065,9 @@ Item {
     var other = function(n) { return n === a ? b : n === b ? a : n }
     var from = {}, want = {}
     from["p" + b] = disp["p" + a]
-    from["p" + a] = disp["p" + b]
+    if (disp["p" + b]) from["p" + a] = disp["p" + b]
     rebase(function() {
-      snap = Object.assign({}, snap, { cur: other(snap.cur), wins: wins.map(function(w) { return Object.assign({}, w, { ws: other(w.ws) }) }) })
+      snap = Object.assign({}, snap, { cur: other(snap.cur), ids: ids.map(other).sort(function(x, y) { return x - y }), wins: wins.map(function(w) { return Object.assign({}, w, { ws: other(w.ws) }) }) })
       cur = other(cur); look = other(look)
     }, from)
     wins.forEach(function(w) { if (w.ws === a || w.ws === b) want[w.id] = w.ws })
@@ -1050,9 +1077,9 @@ Item {
     desktop.refresh()
   }
   function resting(h) {
-    var quiet = Date.now() - h.t > 80
+    var quiet = Date.now() - h.t > 80, spot = heldAt(h)
     return {
-      x: h.x - h.gx * h.nw * h.k, y: h.y - h.gy * h.nh * h.k, k: h.k, nw: h.nw, nh: h.nh, o: 1,
+      x: spot.x, y: spot.y, k: h.k, nw: h.nw, nh: h.nh, o: 1,
       v: quiet ? {} : { x: Math.max(-2500, Math.min(2500, h.vx)), y: Math.max(-2500, Math.min(2500, h.vy)) }
     }
   }
@@ -1413,6 +1440,52 @@ Item {
           onCanceled: root.cancelDrag()
         }
 
+        Item {
+          // the rail: what is in use is filled, what is free is an outline
+          id: railBox
+          readonly property bool up: root.held !== null && root.held.moved === true && root.held.ws > 0
+          readonly property var r: root.rail
+          z: 790
+          x: r.x; y: r.y + (up ? 0 : 8)
+          width: 10 * r.w + 9 * r.gap; height: r.h
+          opacity: up ? 1 : 0
+          visible: opacity > 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(railBox.up ? 90 : 70); easing.type: Easing.OutCubic } }
+          Behavior on y { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+          Rectangle {
+            anchors { fill: parent; margins: -8 }
+            radius: Style.cornerRadius
+            color: Qt.alpha(Commons.Color.background, 0.82)
+            border.width: 1
+            border.color: Qt.alpha(Commons.Color.foreground, 0.25)
+          }
+          Repeater {
+            model: 10
+            Rectangle {
+              id: cell
+              required property int index
+              readonly property int n: railBox.r.base + index + 1
+              readonly property bool used: root.ids.indexOf(n) !== -1
+              readonly property bool own: root.held !== null && root.held.ws === n
+              readonly property bool hot: root.held !== null && root.held.rail === n
+              x: index * (railBox.r.w + railBox.r.gap)
+              width: railBox.r.w; height: railBox.r.h
+              radius: Style.cornerRadius
+              opacity: railBox.up && root.desktop && root.desktop.elsewhere(n) ? 0.25 : 1
+              color: hot ? Commons.Color.accent : used ? Qt.alpha(Commons.Color.foreground, 0.24) : "transparent"
+              border.width: own ? 2 : 1
+              border.color: own || hot ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 0 : 0.38)
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: Commons.I18n.formatNumber(cell.index + 1)
+                color: cell.hot ? Commons.Color.background : cell.own ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, cell.used ? 1 : 0.7)
+                font { family: Style.font.family; pixelSize: Style.font.title; bold: cell.used || cell.hot }
+              }
+            }
+          }
+        }
+
         BorderSurface {
           z: 950
           readonly property bool found: root.wins.some(root.hit)
@@ -1420,7 +1493,7 @@ Item {
           y: panel.area.y + panel.area.h - height - 18
           width: Style.space(340)
           height: Style.space(42)
-          opacity: root.labels
+          opacity: railBox.up ? 0 : root.labels
           visible: opacity > 0
           radius: Style.cornerRadius
           color: root.query ? Commons.Color.menu.background : "transparent"
@@ -1459,7 +1532,7 @@ Item {
           z: 950
           x: panel.area.x + panel.area.w - width - 26
           y: panel.area.y + panel.area.h - height - 24
-          opacity: root.labels
+          opacity: railBox.up ? 0 : root.labels
           visible: opacity > 0
           bordered: true
           focusable: false

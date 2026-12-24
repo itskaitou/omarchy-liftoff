@@ -160,13 +160,19 @@ Item {
   }
 
   // Two workspaces trade numbers, so everything on them stays just as it was
-  // arranged. All in one go, by way of a number nothing uses.
+  // arranged. All in one go, by way of a number nothing uses. Or one takes a
+  // number that is free.
   function swapWorkspaces(a, b) {
     if (!(a > 0) || !(b > 0) || a === b) return
     var spare = 9000, all = Hyprland.workspaces.values
     while (all.some(function(w) { return w.id === spare })) spare++
     var step = function(from, to) { return "hl.dispatch(hl.dsp.workspace.change_id({ workspace = \"" + Math.round(from) + "\", id = " + Math.round(to) + " })) " }
-    Hyprland.dispatch("function() " + step(a, spare) + step(b, a) + step(spare, b) + "end")
+    var free = root.used().indexOf(b) === -1
+    Hyprland.dispatch("function() " + (free ? step(a, b) : step(a, spare) + step(b, a) + step(spare, b)) + "end")
+  }
+  function elsewhere(n) {
+    var m = Hyprland.focusedMonitor
+    return Hyprland.workspaces.values.some(function(w) { return w.id === n && w.monitor && m && w.monitor.name !== m.name })
   }
 
   // By what Hyprland says of each window: Quickshell can lose track of a workspace
