@@ -48,6 +48,9 @@ Item {
         if (hasContent) tries = 0
       }
       onToplevelChanged: tries = 0
+      // One that would not close may show nothing, though it says it has content.
+      readonly property bool hush: root.hushed[windowId] === true
+      onHushChanged: if (!hush && toplevel) renew()
       Timer {
         interval: parent.lost ? 30 : 400
         repeat: true

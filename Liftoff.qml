@@ -517,7 +517,13 @@ Item {
     query = ""; ring = false; prefsOpen = false
     if (look !== cur) rebase(function() { look = cur })
     aim(0, speed)
-    if (snap && Object.keys(sent).length && !on(cur).length) { going = { ws: cur, id: "", from: 0, tries: 0 }; landOn("", cur); again.restart() }
+    if (snap && Object.keys(sent).length) {
+      var id = favourite(cur)
+      going = { ws: cur, id: id, from: 0, tries: 0 }
+      landOn(id, cur)
+      if (id) desktop.focusWindow(id)
+      again.restart()
+    }
   }
   // Where we are landing. Letting go of the keyboard can make Hyprland focus the
   // window we came from, and take its workspace back with it, most of all after
@@ -531,8 +537,8 @@ Item {
     landOn(to.id, to.ws)
     again.restart()
   }
-  // Where windows went from here. Emptying this workspace has the same effect when
-  // the overview is left: Hyprland would follow the last of them.
+  // Where windows went from here. If the one with the keyboard was among them, or
+  // nothing is left here, Hyprland would go after it when the overview is left.
   property var sent: ({})
   // The pointer stays where it is, and Hyprland focuses what is under it once the
   // overview lets go. For that moment the window that was picked goes first.
@@ -943,6 +949,7 @@ Item {
     // The second half of a double click on a close button is not about what came after.
     if (spent && Date.now() - spent.t < 700 && Math.hypot(x - spent.x, y - spent.y) < 8) return
     if (railHot) { held = { none: true, go: railHot, sx: x, sy: y }; return }
+    if (cellAt(x, y)) { held = { none: true, dead: true, sx: x, sy: y }; return } // not ours to go to
     if (gripped && onClose(gripped, x, y)) { held = { none: true, close: gripped, sx: x, sy: y }; return }
     var head = headAt(x, y), w = head ? null : windowAt(x, y)
     var ws = head || (w ? 0 : workspaceAt(x, y))
@@ -987,10 +994,11 @@ Item {
     var a = snap ? snap.area : { x: 0, y: 0, w: 1, h: 1 }, w = Style.space(44), g = Style.space(3), h = Style.space(32)
     return { x: a.x + (a.w - 10 * w - 9 * g) / 2, y: a.y + 14, w: w, h: h, gap: g, base: Math.floor((cur - 1) / 10) * 10 }
   }
-  function railAt(x, y) {
+  function cellAt(x, y) {
     var r = rail, i = Math.floor((x - r.x + r.gap / 2) / (r.w + r.gap)), n = r.base + i + 1
-    return y <= r.y + r.h + (held && held.moved ? 10 : 4) && i >= 0 && i < 10 && !desktop.elsewhere(n) ? n : 0
+    return y <= r.y + r.h + (held && held.moved ? 10 : 4) && i >= 0 && i < 10 ? n : 0
   }
+  function railAt(x, y) { var n = cellAt(x, y); return n && !desktop.elsewhere(n) ? n : 0 }
   readonly property int railHot: target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
   function cellOf(n) {
     var r = rail, a = snap.area
@@ -1015,7 +1023,7 @@ Item {
       return
     }
     var aim = h.ws ? { over: slotAt(x, y) } : aimAt(x, y, h.from)
-    if (aim.gap && !roomFor(h, aim.gap)) aim = { over: 0 }
+    if (cellAt(x, y) || (aim.gap && !roomFor(h, aim.gap))) aim = { over: 0 }
     h.over = aim.over
     var small = raw["p" + (h.over > 0 ? h.over : h.from)].k
     h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * (h.ws ? 1.04 : 1.35) : small * 1.04
@@ -1035,6 +1043,7 @@ Item {
     if (!h) return
     if (h.none) {
       if (Math.hypot(x - h.sx, y - h.sy) > 12) return
+      if (h.dead) return
       if (h.go) { if (railAt(x, y) === h.go) goTo(h.go) }
       else if (h.close) { if (onClose(h.close, x, y)) clearOne(h.close) }
       else if (atPlus(x, y)) fresh()
