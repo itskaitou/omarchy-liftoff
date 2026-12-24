@@ -52,7 +52,7 @@ Item {
   readonly property var keys: ["x", "y", "k", "nw", "nh", "o"]
   readonly property bool still: Style.duration(100) === 0 // animations are off
   property real openW: 17 // a flick opens a little quicker, see aim()
-  readonly property real closeW: 22
+  property real closeW: 22 // going to a window is quicker, see land()
 
   // ---- preferences
   FileView {
@@ -305,6 +305,7 @@ Item {
   Component.onCompleted: if (timing) console.info("liftoff timing: loaded", Qt.resolvedUrl("."))
   onRevealedChanged: if (revealed) mark("pictures")
   function hide() {
+    mark("closed")
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
     held = null; dropped = null; prefsOpen = false
@@ -312,14 +313,20 @@ Item {
     prepare()
     if (!standby) { snap = null; disp = {}; raw = {}; off = {} }
   }
-  function aim(to, speed) {
+  function aim(to, speed, pace) {
     target = to
     // 2 is a brisk drag, 4 a flick.
+    closeW = pace || 22
     if (to) openW = 17 + 13 * Math.max(0, Math.min(1, ((speed || 0) - 2) / 2))
     vel = Motion.landing(speed === undefined ? vel : speed, to - p, to ? openW : closeW)
     if (to === 0 && p <= 0 && vel < 0) vel = 0 // already home
     if (desktop) desktop.setOpen(to === 1)
     tick.start()
+  }
+  // Picking somewhere to go is a decision: set off at once and arrive fast.
+  function land() {
+    mark("picked")
+    aim(0, -5, 31)
   }
   function open(payload) { if (begin()) aim(1) }
   function close() { if (shown) leave() }
@@ -338,7 +345,7 @@ Item {
     else if (ws !== snap.cur) desktop.focusWorkspace(ws)
     rebase(function() { cur = ws; look = ws; if (id) sel = id })
     query = ""; ring = false; prefsOpen = false
-    aim(0)
+    land()
   }
   function pick(id) { var w = win(id); if (w) jump(w.ws, id) }
   function fresh() {
@@ -352,7 +359,7 @@ Item {
       cur = n; look = n; sel = ""
     }, from)
     ring = false
-    aim(0)
+    land()
   }
 
   Timer {
