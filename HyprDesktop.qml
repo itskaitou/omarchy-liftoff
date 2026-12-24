@@ -18,6 +18,7 @@ Item {
   signal closeKey()  // Super + W while the overview is up
   signal grab(bool down) // Super + left button, over the overview
   signal focused(string id)
+  signal went(int n) // another workspace is in front now
   signal rested() // something about the windows changed a moment ago
 
   // Something fullscreen gets the screen to itself while the overview is closed.
@@ -236,6 +237,7 @@ Item {
         root.swipe(p[0], Number(p[1]) || 0, Number(p[2]) || 0)
         return
       }
+      if (name === "workspacev2") root.went(parseInt(event.data) || 0)
       if (name === "activewindowv2") root.focused(String(event.data).replace(/^0x/, ""))
       if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
