@@ -313,7 +313,7 @@ Item {
   function aim(to, speed) {
     target = to
     // 2 is a brisk drag, 4 a flick.
-    if (to) openW = 17 + 8 * Math.max(0, Math.min(1, ((speed || 0) - 2) / 2))
+    if (to) openW = 17 + 13 * Math.max(0, Math.min(1, ((speed || 0) - 2) / 2))
     vel = Motion.landing(speed === undefined ? vel : speed, to - p, to ? openW : closeW)
     if (to === 0 && p <= 0 && vel < 0) vel = 0 // already home
     if (desktop) desktop.setOpen(to === 1)
@@ -445,7 +445,7 @@ Item {
     if (Motion.releaseOpens(reached, v)) {
       aim(1, p > 1 ? 0 : v)
       // Nothing seen yet: keep the push, but not so much that it is a blur.
-      if (late) vel = Math.min(vel, 6)
+      if (late) vel = Math.min(vel, 7)
     }
     else leave(late ? 0 : v)
   }
