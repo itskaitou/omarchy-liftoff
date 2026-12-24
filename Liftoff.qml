@@ -148,7 +148,16 @@ Item {
 
   // ---- geometry
   function place(at) {
-    return Layout.compute({ view: prefs.view, p: at, cur: cur, look: look, area: snap.area, ids: ids, wins: wins })
+    var out = Layout.compute({ view: prefs.view, p: at, cur: cur, look: look, area: snap.area, ids: ids, wins: wins })
+    var q = risen ? out["p" + risen] : null
+    if (q) {
+      // Towards you by a few px, whatever its size.
+      var z = 1 + 7 / Math.max(120, q.nw * q.k), mx = q.x + q.nw * q.k / 2, my = q.y + q.nh * q.k / 2
+      var up = function(o) { o.x = mx + (o.x - mx) * z; o.y = my + (o.y - my) * z - 2; o.k *= z }
+      on(risen).forEach(function(w) { if (out["w" + w.id]) up(out["w" + w.id]) })
+      up(q)
+    }
+    return out
   }
   function slope(a) {
     if (vel === 0 || still) return {}
@@ -290,7 +299,7 @@ Item {
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
-    superDown = false; clearing = 0; spent = null
+    superDown = false; clearing = 0; spent = null; risen = 0
     names()
     sel = favourite(cur)
     revealed = false
@@ -321,7 +330,7 @@ Item {
     mark("closed")
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
-    going = null; again.stop()
+    going = null; again.stop(); risen = 0
     held = null; dropped = null; prefsOpen = false
     if (desktop) desktop.watching = false
     prepare()
@@ -570,10 +579,20 @@ Item {
   readonly property int headH: 25
   function headAt(x, y) {
     if (prefs.view === "spread") return 0
-    for (var i = 0; i < ids.length; i++) { var b = box("p" + ids[i]); if (b.o > 0.5 && inside({ x: b.x, y: b.y - headH, w: b.w, h: headH }, x, y)) return ids[i] }
+    for (var i = 0; i < ids.length; i++) {
+      // The risen one reaches a little lower, or its own edge would let go of it.
+      var b = raw["p" + ids[i]]
+      if (b && b.o > 0.5 && inside({ x: b.x, y: b.y - headH, w: b.nw * b.k, h: headH + (ids[i] === risen ? 6 : 0) }, x, y)) return ids[i]
+    }
     return 0
   }
-  readonly property int gripped: target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse && !windowAt(pointer.mouseX, pointer.mouseY) ? headAt(pointer.mouseX, pointer.mouseY) : 0
+  // Pointing at that strip, the workspace itself answers: it comes up a little,
+  // outlined, and its number opens into a grip.
+  readonly property int gripped: target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse ? headAt(pointer.mouseX, pointer.mouseY) : 0
+  property int risen: 0
+  onGrippedChanged: Qt.callLater(rise)
+  onHeldChanged: if (!held) Qt.callLater(rise)
+  function rise() { if (!held && shown && risen !== gripped) rebase(function() { risen = gripped }) }
   // Where a held workspace would go: by the places themselves, as it is over them.
   function slotAt(x, y) {
     for (var i = 0; i < ids.length; i++) { var r = raw["p" + ids[i]]; if (inside({ x: r.x, y: r.y - headH, w: r.nw * r.k, h: r.nh * r.k + headH }, x, y)) return ids[i] }
@@ -612,8 +631,8 @@ Item {
   function press(x, y) {
     if (target !== 1 || p < 0.35 || swiping || dropped || swapped || held) return
     if (prefsOpen) { prefsOpen = false; return }
-    var w = windowAt(x, y)
-    var ws = w ? 0 : workspaceAt(x, y) || headAt(x, y)
+    var head = headAt(x, y), w = head ? null : windowAt(x, y)
+    var ws = head || (w ? 0 : workspaceAt(x, y))
     if (!w && !ws) { held = { none: true, sx: x, sy: y }; return }
     var d = disp[w ? "w" + w.id : "p" + ws]
     held = {
@@ -893,6 +912,21 @@ Item {
           border.color: Commons.Color.foreground
         }
         Rectangle {
+          // the workspace you are about to pick up, or have
+          readonly property int ws: root.held && root.held.moved && root.held.ws ? root.held.ws : root.risen
+          property int last: 0
+          onWsChanged: if (ws) last = ws
+          readonly property var b: root.box("p" + last)
+          z: root.held && root.held.moved ? 781 : 312
+          x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
+          visible: opacity > 0
+          opacity: ws ? 1 : 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(120) } }
+          color: "transparent"
+          border.width: 2
+          border.color: Commons.Color.accent
+        }
+        Rectangle {
           // where a dragged window would go, or what Super + W would clear
           readonly property int over: root.held && root.held.moved && root.held.over > 0 && root.held.over !== root.held.from ? root.held.over : root.aimed > 0 && root.on(root.aimed).length ? root.aimed : 0
           readonly property var b: root.box("p" + over)
@@ -933,22 +967,30 @@ Item {
             visible: opacity > 0
             opacity: root.labels * b.o
             width: b.w; height: Style.space(19)
-            // Lit up under the pointer: this is the handle.
+            property real grip: hot ? 1 : 0
+            Behavior on grip { NumberAnimation { duration: Style.duration(head.hot ? 160 : 110); easing.type: Easing.OutCubic } }
             Rectangle {
-              anchors.fill: parent
-              color: Qt.alpha(Commons.Color.foreground, 0.16)
-              opacity: head.hot ? 1 : 0
-              Behavior on opacity { NumberAnimation { duration: Style.duration(100) } }
-            }
-            Rectangle {
-              width: Math.max(Style.space(19), num.implicitWidth + 8); height: Style.space(19)
-              color: head.here ? Commons.Color.foreground : "transparent"
+              readonly property real plain: Math.max(Style.space(19), num.implicitWidth + 8)
+              width: plain + Style.space(13) * head.grip; height: parent.height
+              radius: Math.min(Style.cornerRadius, height / 2)
+              color: head.here ? Commons.Color.foreground : Qt.alpha(Commons.Color.accent, 0)
+              Rectangle { anchors.fill: parent; radius: parent.radius; color: Commons.Color.accent; opacity: head.grip }
+              Grid {
+                // the grip
+                columns: 2; spacing: 2
+                anchors.verticalCenter: parent.verticalCenter
+                x: parent.width - width - Style.space(6)
+                opacity: head.grip
+                visible: opacity > 0
+                Repeater { model: 6; Rectangle { width: 2; height: 2; color: Commons.Color.background } }
+              }
               Text {
                 id: num
-                anchors.centerIn: parent
+                x: (parent.plain - width) / 2
+                anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: Commons.I18n.formatNumber((head.modelData - 1) % 10 + 1)
-                color: head.here ? Commons.Color.background : Commons.Color.foreground
+                color: head.here || head.grip > 0.5 ? Commons.Color.background : Commons.Color.foreground
                 font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
               }
             }
