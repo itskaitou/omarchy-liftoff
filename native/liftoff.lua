@@ -1,4 +1,4 @@
--- Written by Liftoff's tools/try.sh; `tools/try.sh off` removes it.
+-- Written by Liftoff; `setup.sh off` removes it.
 
 -- The overview starts out looking like the desktop, so a fade would only hide
 -- the first part of the motion.
@@ -10,3 +10,7 @@ hl.gesture({ fingers = 3, direction = "up", action = "unset" })
 if not (hl.plugin and hl.plugin.liftoff and hl.plugin.liftoff.bind(3)) then
   hl.gesture({ fingers = 3, direction = "up", action = function() hl.dispatch(hl.dsp.global("liftoff:toggle")) end })
 end
+
+hl.on("hyprland.start", function()
+  hl.exec_cmd('"${XDG_DATA_HOME:-$HOME/.local/share}/liftoff/load.sh"')
+end)
