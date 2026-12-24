@@ -1,0 +1,871 @@
+import QtQuick
+import QtQuick.Effects
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "lib/Layout.js" as Layout
+import "lib/Motion.js" as Motion
+
+// p runs from 0, the desktop, to 1, the overview. Fingers or a spring move it,
+// and Layout says where everything is for any p. When something else changes
+// (another view, a window moved), each item keeps the difference between where
+// it was and where it now belongs as an offset that springs to nothing. So
+// everything can be interrupted, and nothing ever jumps.
+Item {
+  id: root
+
+  property var shell: null
+  property var desktop: hypr.item
+  readonly property bool opened: target === 1
+
+  // ---- state
+  property var snap: null       // what the desktop looked like, from desktop.snapshot()
+  property int cur: 1           // the workspace we would land on
+  property int look: 1          // the one shown large in the strip view
+  property bool shown: false    // the window is mapped
+  property bool revealed: false // its first pictures are in, so it may be seen
+  property real p: 0
+  property real vel: 0
+  property int target: 0
+  property string sel: ""
+  property bool ring: false     // show the selection: only once it has been used
+  property string query: ""
+  property string pressed: ""
+  property var held: null       // the window being dragged
+  property bool prefsOpen: false
+
+  property var raw: ({})
+  property var disp: ({})
+  property var off: ({})        // item -> its offset and that offset's speed
+  property var ringOff: null
+  property var titles: ({})
+  readonly property var wins: snap ? snap.wins : []
+  readonly property var ids: snap ? snap.ids : []
+  // Never quite zero, so names and icons load with that first drawing, not
+  // halfway up.
+  readonly property real labels: Math.max(0.002, Math.min(1, (p - 0.6) / 0.4))
+  readonly property int big: prefs.view === "strip" ? look : cur
+
+  readonly property var keys: ["x", "y", "k", "nw", "nh", "o"]
+  readonly property bool still: Style.duration(100) === 0 // animations are off
+  readonly property real openW: 18
+  readonly property real closeW: 21
+
+  // ---- preferences
+  FileView {
+    id: prefsFile
+    path: (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/omarchy/liftoff.json"
+    printErrors: false
+    watchChanges: true
+    onFileChanged: reload()
+    onAdapterUpdated: writeAdapter()
+    JsonAdapter {
+      id: stored
+      property string view: "grid"
+      property string swipe: "follow"
+      property string travel: "medium"
+      property string names: "show"
+    }
+  }
+  // Hand-edited values that mean nothing fall back to the default.
+  readonly property var prefs: ({
+    view: ["grid", "strip", "spread"].indexOf(stored.view) !== -1 ? stored.view : "grid",
+    swipe: stored.swipe === "snap" ? "snap" : "follow",
+    travel: Motion.TRAVEL[stored.travel] ? stored.travel : "medium",
+    names: stored.names === "hide" ? "hide" : "show"
+  })
+  function choose(key, value) {
+    if (key === "view") rebase(function() { stored.view = value; look = cur })
+    else stored[key] = value
+  }
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  Loader {
+    id: hypr
+    active: root.desktop === null || root.desktop === hypr.item
+    source: "HyprDesktop.qml"
+  }
+
+  // ---- what is on the desktop
+  function names() { titles = Layout.names(wins) }
+  function win(id) { for (var i = 0; i < wins.length; i++) if (wins[i].id === id) return wins[i]; return null }
+  function on(ws) { return wins.filter(function(w) { return w.ws === ws }) }
+  function hit(w) { return query === "" || (titles[w.id] + " " + w.title + " " + w.cls).toLowerCase().indexOf(query) !== -1 }
+  function favourite(ws) {
+    var l = on(ws).sort(function(a, b) { return a.order - b.order })
+    return l.length ? l[0].id : ""
+  }
+
+  function follow() {
+    if (!shown || !desktop) return
+    var s = desktop.snapshot()
+    if (!s || (snap && s.monitor !== snap.monitor)) return
+    // Until it is dropped, a held window stays where it was picked up.
+    var from = {}
+    if (dropped) {
+      var w = null
+      for (var i = 0; i < s.wins.length; i++) if (s.wins[i].id === dropped.id) w = s.wins[i]
+      if (w && w.ws !== dropped.ws) return // the move has not come through yet
+      if (w) from["w" + w.id] = dropped.at
+      dropped = null
+      dropGiveUp.stop()
+    }
+    // Mid-landing the real workspace is already the new one; otherwise it only
+    // changes under us if a shortcut did it, and then we follow.
+    rebase(function() {
+      if (s.ids.indexOf(cur) === -1) { s.ids.push(cur); s.ids.sort(function(a, b) { return a - b }) }
+      if (target === 1 && s.cur !== snap.cur) { cur = s.cur; look = s.cur }
+      snap = s
+      if (ids.indexOf(look) === -1) look = cur
+      if (sel && !win(sel)) sel = favourite(look)
+      names()
+    }, from)
+  }
+  Connections {
+    target: root.desktop
+    ignoreUnknownSignals: true
+    function onChanged() { root.follow() }
+    function onToggled() { root.toggle() }
+    function onSwipe(kind, a, b) {
+      if (kind === "begin") root.swipeBegin()
+      else if (kind === "update") root.swipeMove(a, b)
+      else if (kind === "end") root.swipeEnd(a !== 0)
+    }
+  }
+
+  // ---- geometry
+  function place(at) {
+    return Layout.compute({ view: prefs.view, p: at, cur: cur, look: look, area: snap.area, ids: ids, wins: wins })
+  }
+  function slope(a) {
+    if (vel === 0 || still) return {}
+    var b = place(p + vel * 0.001), v = {}
+    for (var k in a) if (b[k]) { v[k] = {}; for (var i = 0; i < keys.length; i++) v[k][keys[i]] = (b[k][keys[i]] - a[k][keys[i]]) / 0.001 }
+    return v
+  }
+  // Change anything, and every item carries on from where it is at the speed it had.
+  function rebase(change, from) {
+    if (!snap || !shown) { change(); return }
+    var before = disp, va = slope(place(p)), old = off, next = {}
+    change()
+    raw = place(p)
+    var vb = slope(raw)
+    for (var k in raw) {
+      var given = from && from[k], o = given || before[k]
+      if (!o || still || (raw[k].o === 0 && o.o === 0)) continue
+      var q = { v: {} }
+      for (var i = 0; i < keys.length; i++) {
+        var a = keys[i]
+        q[a] = o[a] - raw[k][a]
+        q.v[a] = (given ? (given.v && given.v[a]) || 0 : (old[k] ? old[k].v[a] : 0) + (va[k] ? va[k][a] : 0)) - (vb[k] ? vb[k][a] : 0)
+      }
+      next[k] = q
+    }
+    off = next
+    compose()
+    tick.start()
+  }
+  function compose() {
+    if (!snap) return
+    raw = place(p)
+    var d = {}
+    for (var k in raw) {
+      var r = raw[k], f = off[k]
+      d[k] = f ? { x: r.x + f.x, y: r.y + f.y, k: r.k + f.k, nw: r.nw + f.nw, nh: r.nh + f.nh, o: Math.max(0, Math.min(1, r.o + f.o)) } : r
+    }
+    if (held && held.moved) d["w" + held.id] = { x: held.x - held.gx * held.nw * held.k, y: held.y - held.gy * held.nh * held.k, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
+    else if (dropped) d["w" + dropped.id] = dropped.at
+    disp = d
+  }
+  function box(k) { var d = disp[k]; return d ? { x: d.x, y: d.y, w: d.nw * d.k, h: d.nh * d.k, o: d.o } : { x: 0, y: 0, w: 0, h: 0, o: 0 } }
+
+  FrameAnimation {
+    id: tick
+    running: false
+    onTriggered: root.step(Math.max(0.001, Math.min(0.034, frameTime)))
+  }
+  // The first drawing of every window is the slowest frame there is. It looks
+  // exactly like the desktop, so nothing moves until it is on the screen.
+  property int drawn: 0
+  function step(dt) {
+    var busy = false, s
+    if (drawn < 3 && revealed && panel.contentRevealed) drawn++
+    if (drawn < 3 && p === 0 && target === 1 && !swiping) return
+    if (!swiping) {
+      if (still) { p = target; vel = 0 }
+      else {
+        s = Motion.spring(p - target, vel, target ? openW : closeW, dt)
+        if (Math.abs(s[0]) > 0.0004 || Math.abs(s[1]) > 0.004) { p = target + s[0]; vel = s[1]; busy = true }
+        else { p = target; vel = 0 }
+      }
+    }
+    for (var k in off) {
+      var f = off[k], alive = false
+      for (var i = 0; i < keys.length; i++) {
+        var a = keys[i], eps = a === "k" || a === "o" ? 0.0004 : 0.12
+        s = Motion.spring(f[a], f.v[a], 21, dt)
+        f[a] = s[0]; f.v[a] = s[1]
+        if (Math.abs(s[0]) > eps || Math.abs(s[1]) > eps * 20) alive = true
+      }
+      if (alive) busy = true
+      else delete off[k]
+    }
+    if (held && held.moved) {
+      s = Motion.spring(held.k - held.want, held.vk, 26, dt)
+      held.k = held.want + s[0]; held.vk = s[1]
+      if (Math.abs(s[0]) > 0.0005) busy = true
+    }
+    if (ringOff) {
+      var on = false
+      for (var j = 0; j < 4; j++) { var e = "xywh"[j]; s = Motion.spring(ringOff[e], ringOff.v[e], 38, dt); ringOff[e] = s[0]; ringOff.v[e] = s[1]; if (Math.abs(s[0]) > 0.2) on = true }
+      if (on) { busy = true; ringOff = ringOff } else ringOff = null
+      ringMoved()
+    }
+    compose()
+    if (!busy) {
+      tick.stop()
+      if (p === 0 && target === 0 && !swiping) hide()
+    }
+  }
+  signal ringMoved()
+
+  // ---- opening and closing
+  function begin() {
+    if (shown && (p > 0.02 || target === 1)) return true
+    if (!desktop) return false
+    var s = desktop.snapshot()
+    if (!s) return false
+    snap = s; cur = s.cur; look = s.cur
+    query = ""; ring = false; prefsOpen = false; held = null; dropped = null; off = {}; ringOff = null
+    names()
+    sel = favourite(cur)
+    revealed = false
+    drawn = 0
+    shown = true
+    desktop.watching = true
+    desktop.refresh()
+    revealLate.restart()
+    compose()
+    return true
+  }
+  function hide() {
+    shown = false; revealed = false; revealLate.stop()
+    if (desktop) desktop.watching = false
+    snap = null; disp = {}; raw = {}; off = {}; held = null; dropped = null; prefsOpen = false
+  }
+  function aim(to, speed) {
+    target = to
+    vel = Motion.landing(speed === undefined ? vel : speed, to - p, to ? openW : closeW)
+    if (desktop) desktop.setOpen(to === 1)
+    tick.start()
+  }
+  function open(payload) { if (begin()) aim(1) }
+  function close() { if (shown) leave() }
+  function toggle() { if (target === 1) leave(); else open() }
+  function leave(speed) {
+    cancelDrag()
+    query = ""; ring = false; prefsOpen = false
+    if (look !== cur) rebase(function() { look = cur })
+    aim(0, speed)
+  }
+  function jump(ws, id) {
+    if (!snap || ids.indexOf(ws) === -1) return
+    cancelDrag()
+    // Switch underneath straight away, so the desktop is ready when we land.
+    if (id) desktop.focusWindow(id)
+    else if (ws !== snap.cur) desktop.focusWorkspace(ws)
+    rebase(function() { cur = ws; look = ws; if (id) sel = id })
+    query = ""; ring = false; prefsOpen = false
+    aim(0)
+  }
+  function pick(id) { var w = win(id); if (w) jump(w.ws, id) }
+  function fresh() {
+    var n = desktop.freeWorkspace(cur)
+    if (!n) return
+    var a = snap.area, d = disp.plus, from = {}
+    from["p" + n] = { x: d.x, y: d.y, k: d.nw / a.w, nw: a.w, nh: a.h, o: 1 }
+    desktop.focusWorkspace(n)
+    rebase(function() {
+      snap = Object.assign({}, snap, { ids: ids.concat([n]).sort(function(x, y) { return x - y }) })
+      cur = n; look = n; sel = ""
+    }, from)
+    ring = false
+    aim(0)
+  }
+
+  Timer {
+    // While the overview is up the native plugin has to keep hearing so.
+    interval: 2000; repeat: true
+    running: root.shown && root.target === 1
+    onTriggered: root.desktop.setOpen(true)
+  }
+
+  // The first frames wait for the pictures of the current workspace, so the
+  // desktop never flashes; but never for long.
+  function maybeReveal() {
+    if (!shown || revealed) return
+    var l = on(cur)
+    for (var i = 0; i < thumbs.count; i++) {
+      var t = thumbs.itemAt(i)
+      if (t && !t.ready && l.some(function(w) { return w.id === t.windowId })) return
+    }
+    if (thumbs.count >= l.length && backdrop.status !== Image.Loading) revealed = true
+  }
+  Timer { id: revealLate; interval: 150; onTriggered: root.revealed = root.shown }
+  onOpenedChanged: if (opened) Qt.callLater(function() { scene.forceActiveFocus() })
+
+  // ---- the swipe
+  property bool swiping: false
+  property bool coasted: false // let go already, though the trackpad has not said so
+  property real pull: 0
+  property real speed: 0       // trackpad px per ms, up is positive
+  property real stamp: 0
+  property real back: 0
+  readonly property real travel: Motion.TRAVEL[prefs.travel]
+
+  function swipeBegin() {
+    if (held) return
+    coasted = false; speed = 0; stamp = 0; back = 0
+    if (prefs.swipe === "snap") { pull = 0; swiping = false; snapping = true; return }
+    snapping = false
+    if (!begin()) return
+    grab()
+  }
+  function grab() {
+    pull = Motion.unrubber(p)
+    swiping = true
+    coasted = false
+    vel = 0
+  }
+  property bool snapping: false
+  function swipeMove(up, ms) {
+    var dt = stamp ? Math.max(4, Math.min(40, ms - stamp)) : 8
+    stamp = ms
+    if (snapping) {
+      pull += up
+      if (Math.abs(pull) > 24) { snapping = false; if (pull > 0) { if (target === 0) open() } else if (target === 1) leave() }
+      return
+    }
+    if (coasted) {
+      // Fingers lift one by one and drag a few px doing it. Only a clear turn
+      // back means they are still in charge.
+      back += up * (target ? -1 : 1)
+      if (back < 14) return
+      back = 0
+      grab()
+    }
+    if (!swiping) return
+    speed += (up / dt - speed) * 0.45
+    pull = Math.max(0, Math.min(1.6, pull + up / travel))
+    p = Motion.rubber(pull)
+    vel = speed * 1000 / travel
+    compose()
+    if (speed > 1 || speed < -1) flick.restart()
+    else flick.stop()
+  }
+  // A quick swipe that goes quiet has been let go: carry it on rather than
+  // hang for the 20 to 70 ms the trackpad takes to be sure.
+  Timer { id: flick; interval: 20; onTriggered: if (root.swiping) { root.release(); root.coasted = true; root.back = 0 } }
+  function swipeEnd(cancelled) {
+    flick.stop()
+    snapping = false
+    coasted = false
+    if (!swiping) return
+    if (cancelled) speed = 0
+    release()
+  }
+  function release() {
+    swiping = false
+    var v = Motion.clampSpeed(speed * 1000 / travel)
+    if (Motion.releaseOpens(p, v)) aim(1, p > 1 ? 0 : v)
+    else leave(v)
+  }
+
+  // ---- selection
+  function select(id) {
+    if (!ring) { ring = true; ringOff = null }
+    else if (id !== sel && sel && !still) {
+      var a = box("w" + sel), b = box("w" + id), z = ringOff, n = { v: {} }
+      for (var i = 0; i < 4; i++) { var e = "xywh"[i]; n[e] = a[e] + (z ? z[e] : 0) - b[e]; n.v[e] = z ? z.v[e] : 0 }
+      ringOff = n
+    }
+    sel = id
+    ringMoved()
+    tick.start()
+  }
+  function preview(ws) { rebase(function() { look = ws }); sel = favourite(ws); ringOff = null; ringMoved() }
+  function arrow(dx, dy) {
+    if (prefs.view === "strip" && dx) {
+      var n = ids[ids.indexOf(look) + dx]
+      if (n !== undefined) { preview(n); ring = true }
+      return
+    }
+    if (!ring && sel) { select(sel); return }
+    var r = {}
+    wins.forEach(function(w) { if (hit(w) || w.id === sel) r[w.id] = raw["w" + w.id] })
+    if (!sel) { for (var first in r) { select(first); return } return }
+    var to = Layout.nearest(r, sel, dx, dy)
+    if (to) select(to)
+  }
+  function search(text) {
+    query = text
+    if (!text) return
+    var w = win(sel)
+    if (!(ring && w && hit(w))) { w = null; for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
+    if (!w) return
+    if (prefs.view === "strip" && look !== w.ws) preview(w.ws)
+    select(w.id)
+  }
+  function key(event) {
+    var k = event.key, text = event.text
+    event.accepted = true
+    if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) { event.accepted = false; return }
+    if (k === Qt.Key_Escape) {
+      if (prefsOpen) prefsOpen = false
+      else if (held && held.moved) cancelDrag()
+      else if (query) query = ""
+      else leave()
+      return
+    }
+    if (target !== 1 || held) return
+    if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look) }
+    else if (k === Qt.Key_Left) arrow(-1, 0)
+    else if (k === Qt.Key_Right) arrow(1, 0)
+    else if (k === Qt.Key_Up) arrow(0, -1)
+    else if (k === Qt.Key_Down) arrow(0, 1)
+    else if (k === Qt.Key_Backspace) search(query.slice(0, -1))
+    else if (!query && text === ",") prefsOpen = !prefsOpen
+    else if (!query && /^[0-9]$/.test(text)) {
+      var slot = Number(text) || 10
+      jump(Math.floor((snap.cur - 1) / 10) * 10 + slot)
+    }
+    else if (text.length === 1 && text.charCodeAt(0) >= 32 && text.charCodeAt(0) !== 127 && (query || text !== " ")) search(query + text.toLowerCase())
+    else event.accepted = false
+  }
+
+  // ---- pointer
+  function inside(r, x, y) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
+  function windowAt(x, y) {
+    var best = null
+    wins.forEach(function(w) {
+      var b = box("w" + w.id)
+      if (b.o < 0.5 || !inside(b, x, y)) return
+      // Floating windows, then the most recently used, are on top.
+      if (!best || (w.floating && !best.floating) || (w.floating === best.floating && w.order < best.order)) best = w
+    })
+    return best
+  }
+  function workspaceAt(x, y) {
+    if (prefs.view === "spread") return 0
+    if (inside(box("p" + big), x, y)) return big
+    for (var i = 0; i < ids.length; i++) if (inside(box("p" + ids[i]), x, y)) return ids[i]
+    return 0
+  }
+  function atPlus(x, y) { return disp.plus && disp.plus.o > 0.5 && inside(box("plus"), x, y) }
+
+  property var dropped: null
+  Timer { id: dropGiveUp; interval: 400; onTriggered: { root.dropped = null; root.follow(); root.compose() } }
+
+  function press(x, y) {
+    if (target !== 1 || p < 0.35 || swiping || dropped) return
+    if (prefsOpen) { prefsOpen = false; return }
+    var w = windowAt(x, y)
+    if (!w) { held = { none: true, sx: x, sy: y }; return }
+    var d = disp["w" + w.id]
+    held = {
+      id: w.id, from: w.ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
+      gx: (x - d.x) / (d.nw * d.k), gy: (y - d.y) / (d.nh * d.k),
+      k: d.k, want: d.k, vk: 0, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
+    }
+    pressed = w.id
+  }
+  function drag(x, y) {
+    var h = held
+    if (!h) {
+      if (target !== 1 || p < 0.9) return
+      var w = windowAt(x, y)
+      if (w) { if (sel !== w.id || !ring) select(w.id) }
+      else if (ring && !query) ring = false
+      return
+    }
+    if (h.none) return
+    if (!h.moved) {
+      if (Math.hypot(x - h.sx, y - h.sy) < 6 || prefs.view === "spread") return
+      h.moved = true
+      pressed = ""
+    }
+    var now = Date.now(), dt = Math.max(4, now - h.t) / 1000
+    h.vx += ((x - h.x) / dt - h.vx) * 0.5
+    h.vy += ((y - h.y) / dt - h.vy) * 0.5
+    h.t = now; h.x = x; h.y = y
+    h.over = atPlus(x, y) ? -1 : workspaceAt(x, y)
+    var small = raw["p" + (h.over > 0 ? h.over : h.from)].k
+    h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * 1.35 : small * 1.04
+    held = h
+    heldChanged()
+    compose()
+    tick.start()
+  }
+  function lift(x, y) {
+    var h = held
+    held = null; pressed = ""
+    if (!h) return
+    if (h.none) {
+      if (Math.hypot(x - h.sx, y - h.sy) > 12) return
+      if (atPlus(x, y)) fresh()
+      else { var ws = workspaceAt(x, y); if (ws) jump(ws); else leave() }
+      return
+    }
+    if (!h.moved) {
+      if (inside(box("w" + h.id), x, y)) pick(h.id)
+      return
+    }
+    var at = resting(h), to = h.over === -1 ? desktop.freeWorkspace(cur) : h.over
+    if (to > 0 && to !== h.from) {
+      // Hold it where it was let go until Hyprland says where it landed.
+      dropped = { id: h.id, ws: to, at: at }
+      dropGiveUp.restart()
+      desktop.moveWindow(h.id, to)
+      desktop.refresh()
+      compose()
+      return
+    }
+    var f = {}
+    f["w" + h.id] = at
+    rebase(function() {}, f)
+  }
+  function resting(h) {
+    var quiet = Date.now() - h.t > 80
+    return {
+      x: h.x - h.gx * h.nw * h.k, y: h.y - h.gy * h.nh * h.k, k: h.k, nw: h.nw, nh: h.nh, o: 1,
+      v: quiet ? {} : { x: Math.max(-2500, Math.min(2500, h.vx)), y: Math.max(-2500, Math.min(2500, h.vy)) }
+    }
+  }
+  function cancelDrag() {
+    var h = held
+    held = null; pressed = ""
+    if (!h || !h.moved) return
+    var f = {}
+    f["w" + h.id] = resting(h)
+    rebase(function() {}, f)
+  }
+
+  function iconFor(cls) {
+    var entry = cls ? DesktopEntries.heuristicLookup(cls) : null, names = []
+    if (entry && entry.icon) names.push(entry.icon)
+    if (cls) names.push(cls, cls.toLowerCase())
+    var lib = shell ? shell.appLibrary : null
+    if (lib) return lib.iconSource(names)
+    for (var i = 0; i < names.length; i++) { var f = Quickshell.iconPath(names[i], true); if (f) return f }
+    return Quickshell.iconPath("application-x-executable", true)
+  }
+
+  // ---- what it looks like
+  OverlayWindow {
+    id: panel
+    shown: root.shown
+    WlrLayershell.namespace: "liftoff"
+    shownKeyboardFocus: root.target === 1 ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+
+    readonly property var area: root.snap ? root.snap.area : ({ x: 0, y: 0, w: 1, h: 1 })
+    readonly property size decode: Qt.size(Math.ceil(width * devicePixelRatio), Math.ceil(height * devicePixelRatio))
+    readonly property url wallpaper: Util.fileUrl((Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/current/background") + "?liftoff=" + stamp
+    property int stamp: 0
+    Connections { target: Commons.Color; function onBackgroundChanged() { panel.stamp++ } }
+
+    // The bar stays the real one: never covered, still clickable.
+    mask: Region { x: panel.area.x; y: panel.area.y; width: root.target === 1 ? panel.area.w : 0; height: root.target === 1 ? panel.area.h : 0 }
+
+    Item {
+      id: scene
+      x: panel.area.x; y: panel.area.y
+      width: panel.area.w; height: panel.area.h
+      clip: true
+      opacity: root.revealed ? 1 : 0
+      focus: true
+      Keys.onPressed: function(event) { root.key(event) }
+
+      Item {
+        // Everything inside is placed in screen coordinates.
+        id: world
+        x: -scene.x; y: -scene.y
+        width: panel.width; height: panel.height
+
+        Rectangle { anchors.fill: parent; color: Commons.Color.background }
+        Image {
+          id: backdrop
+          anchors.fill: parent
+          source: root.shown ? panel.wallpaper : ""
+          sourceSize: panel.decode
+          fillMode: Image.PreserveAspectCrop
+          asynchronous: true
+          mipmap: true
+          onStatusChanged: root.maybeReveal()
+        }
+        MultiEffect {
+          anchors.fill: parent
+          source: backdrop
+          autoPaddingEnabled: false
+          blurEnabled: true
+          blur: 1
+          blurMax: 48
+          visible: opacity > 0
+          opacity: Math.min(1, Math.max(0, root.p) * 1.5)
+        }
+        Rectangle { anchors.fill: parent; color: Qt.alpha(Commons.Color.background, 0.58); opacity: Math.max(0, Math.min(1, root.p)) }
+
+        Repeater {
+          model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids }
+          Plate {
+            required property int modelData
+            z: modelData === root.big ? 20 : 10
+            r: root.disp["p" + modelData] || null
+            area: panel.area
+            screen: Qt.size(panel.width, panel.height)
+            wallpaper: panel.wallpaper
+            decode: panel.decode
+            dimmed: root.query !== "" && !root.on(modelData).some(root.hit)
+          }
+        }
+
+        // The new-workspace slot, and in the strip the gap the large one left.
+        Rectangle {
+          readonly property var b: root.box("plus")
+          readonly property bool hot: (root.held && root.held.over === -1) || (!root.held && pointer.containsMouse && root.atPlus(pointer.mouseX, pointer.mouseY))
+          z: 12
+          x: b.x; y: b.y; width: b.w; height: b.h
+          visible: opacity > 0
+          opacity: b.o * root.labels
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.background, hot ? 0.8 : 0.4)
+          border.width: hot ? 2 : 1
+          border.color: hot ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, 0.4)
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: "+"
+            color: parent.hot ? Commons.Color.accent : Commons.Color.foreground
+            font { family: Style.font.family; pixelSize: Style.font.iconLarge }
+          }
+        }
+        Rectangle {
+          readonly property var b: root.box("ghost")
+          z: 12
+          x: b.x; y: b.y; width: b.w; height: b.h
+          visible: opacity > 0
+          opacity: b.o * root.labels
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.background, 0.3)
+          border.width: 1
+          border.color: Qt.alpha(Commons.Color.foreground, 0.25)
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: Commons.I18n.formatNumber((root.look - 1) % 10 + 1)
+            color: Qt.alpha(Commons.Color.foreground, 0.65)
+            font { family: Style.font.family; pixelSize: Style.font.iconLarge }
+          }
+        }
+
+        Repeater {
+          id: thumbs
+          model: ScriptModel { values: root.wins.map(function(w) { return w.id }) }
+          onCountChanged: root.maybeReveal()
+          Thumb {
+            required property string modelData
+            readonly property var w: root.win(modelData)
+            windowId: modelData
+            picture: root.desktop ? root.desktop.picture : null
+            r: root.disp["w" + modelData] || null
+            lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
+            pressed: root.pressed === modelData
+            dimmed: root.query !== "" && w !== null && !root.hit(w)
+            lineWidth: root.desktop ? root.desktop.borderSize : 2
+            // On the desktop the focused window has the accent border; as the
+            // overview opens that hands over to the selection.
+            line: lifted || (root.p < 0.02 && w && w.ws === root.cur && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
+              ? Commons.Color.accent : Qt.rgba(0.35, 0.35, 0.35, 0.67)
+            z: lifted ? 800 : (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
+            onReadyChanged: root.maybeReveal()
+          }
+        }
+
+        Rectangle {
+          // where you are
+          readonly property var b: root.box("p" + root.cur)
+          z: 310
+          x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
+          visible: opacity > 0
+          opacity: root.prefs.view === "spread" ? 0 : root.labels * b.o
+          color: "transparent"
+          border.width: 2
+          border.color: Commons.Color.foreground
+        }
+        Rectangle {
+          // where a dragged window would go
+          readonly property int over: root.held && root.held.moved && root.held.over > 0 && root.held.over !== root.held.from ? root.held.over : 0
+          readonly property var b: root.box("p" + over)
+          z: 311
+          visible: over > 0
+          x: b.x - 3; y: b.y - 3; width: b.w + 6; height: b.h + 6
+          color: Qt.alpha(Commons.Color.accent, 0.12)
+          border.width: 3
+          border.color: Commons.Color.accent
+        }
+        Rectangle {
+          id: ringBox
+          z: 320
+          visible: opacity > 0
+          opacity: root.ring && root.sel !== "" && root.target === 1 && root.p > 0.5 && !(root.held && root.held.moved) ? 1 : 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(100) } }
+          color: "transparent"
+          border.width: 3
+          border.color: Commons.Color.accent
+          radius: Style.cornerRadius
+          readonly property var b: root.box("w" + root.sel)
+          property var o: null
+          Connections { target: root; function onRingMoved() { ringBox.o = root.ringOff ? { x: root.ringOff.x, y: root.ringOff.y, w: root.ringOff.w, h: root.ringOff.h } : null } }
+          x: b.x + (o ? o.x : 0) - 3; y: b.y + (o ? o.y : 0) - 3
+          width: b.w + (o ? o.w : 0) + 6; height: b.h + (o ? o.h : 0) + 6
+        }
+
+        Repeater {
+          model: ScriptModel { values: root.prefs.view === "spread" ? [] : root.ids }
+          Row {
+            id: head
+            required property int modelData
+            readonly property var b: root.box("p" + modelData)
+            readonly property bool here: modelData === root.cur
+            z: 330
+            x: Math.round(b.x); y: Math.round(b.y - 25)
+            visible: opacity > 0
+            opacity: root.labels * b.o
+            Rectangle {
+              width: Math.max(Style.space(19), num.implicitWidth + 8); height: Style.space(19)
+              color: head.here ? Commons.Color.foreground : "transparent"
+              Text {
+                id: num
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: Commons.I18n.formatNumber((head.modelData - 1) % 10 + 1)
+                color: head.here ? Commons.Color.background : Commons.Color.foreground
+                font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+              }
+            }
+          }
+        }
+        Repeater {
+          model: ScriptModel { values: root.prefs.names === "show" ? root.wins.map(function(w) { return w.id }) : [] }
+          Tag {
+            required property string modelData
+            readonly property var w: root.win(modelData)
+            readonly property var b: root.box("w" + modelData)
+            readonly property bool below: root.prefs.view === "spread"
+            readonly property bool up: root.held !== null && root.held.moved === true && root.held.id === modelData
+            z: up ? 810 : w && w.ws === root.big ? 345 : 340
+            name: root.titles[modelData] || ""
+            number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
+            icon: w ? root.iconFor(w.cls) : ""
+            selected: root.ring && root.sel === modelData
+            room: Math.max(0, Math.round(b.w - (below ? 0 : 10)))
+            visible: opacity > 0 && room >= 60
+            opacity: root.labels * b.o * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
+            x: Math.round(b.x + (b.w - width) / 2)
+            y: Math.round(below ? b.y + b.h + 6 : b.y + b.h - height - 6)
+          }
+        }
+
+        MouseArea {
+          id: pointer
+          anchors.fill: parent
+          hoverEnabled: true
+          acceptedButtons: Qt.LeftButton
+          // Windows sliding under a resting pointer are not a choice.
+          property real lx: -1
+          property real ly: -1
+          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
+          onPressed: function(m) { root.press(m.x, m.y) }
+          onPositionChanged: function(m) {
+            if (m.x === lx && m.y === ly) return
+            var first = lx < 0
+            lx = m.x; ly = m.y
+            if (!first) root.drag(m.x, m.y)
+          }
+          onReleased: function(m) { root.lift(m.x, m.y) }
+          onCanceled: root.cancelDrag()
+        }
+
+        BorderSurface {
+          z: 950
+          readonly property bool found: root.wins.some(root.hit)
+          x: panel.area.x + (panel.area.w - width) / 2
+          y: panel.area.y + panel.area.h - height - 18
+          width: Style.space(340)
+          height: Style.space(42)
+          opacity: root.labels
+          visible: opacity > 0
+          radius: Style.cornerRadius
+          color: root.query ? Commons.Color.menu.background : "transparent"
+          borderSpec: root.query ? Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2))) : Border.none()
+          Text {
+            visible: root.query === ""
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: strings.t("find.hint")
+            color: Qt.alpha(Commons.Color.foreground, 0.78)
+            font { family: Style.font.family; pixelSize: Style.font.body }
+          }
+          Text {
+            visible: root.query !== ""
+            x: 16
+            width: parent.width - go.width - 44
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: root.query + "▏"
+            elide: Text.ElideLeft
+            color: Commons.Color.menu.text
+            font { family: Style.font.family; pixelSize: Style.font.title }
+          }
+          Text {
+            id: go
+            visible: root.query !== ""
+            anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+            textFormat: Text.PlainText
+            text: strings.t(parent.found ? "find.go" : "find.none")
+            color: Qt.alpha(Commons.Color.menu.text, 0.7)
+            font { family: Style.font.family; pixelSize: Style.font.body }
+          }
+        }
+        Button {
+          id: prefsButton
+          z: 950
+          x: panel.area.x + panel.area.w - width - 26
+          y: panel.area.y + panel.area.h - height - 24
+          opacity: root.labels
+          visible: opacity > 0
+          bordered: true
+          focusable: false
+          background: Commons.Color.background
+          text: strings.t("prefs")
+          onClicked: root.prefsOpen = !root.prefsOpen
+        }
+        Preferences {
+          z: 960
+          prefs: root.prefs
+          strings: strings
+          x: panel.area.x + panel.area.w - width - 26
+          y: prefsButton.y - height - 10 + (root.prefsOpen ? 0 : 6)
+          opacity: root.prefsOpen ? 1 : 0
+          visible: opacity > 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(root.prefsOpen ? 160 : 110); easing.type: Easing.OutCubic } }
+          Behavior on y { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+          onPicked: function(key, value) { root.choose(key, value) }
+        }
+      }
+    }
+  }
+}
