@@ -16,6 +16,7 @@ extern "C" {
 #include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprland/src/keybinds/Manager.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
+#include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 
@@ -24,7 +25,9 @@ extern "C" {
 static HANDLE              g_handle = nullptr;
 static CSwipe              g_swipe;
 static uint32_t            g_boundFingers = 0; // 0 while no gesture of ours is registered
-static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey;
+static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey, g_onButton;
+static CBox                g_area;          // where the overview is, set while it is open
+static uint32_t            g_heldButtons = 0; // Super + button presses we kept, as bits
 static std::optional<uint32_t> g_heldKey; // a key press we kept, so its release is ours too
 
 static uint64_t now() {
@@ -32,9 +35,13 @@ static uint64_t now() {
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-static void send(std::string&& data) {
+static void post(std::string&& event, std::string&& data = "") {
     if (const auto& sock = IPC::Socket2::sock())
-        sock->postEvent({.event = "liftoffswipe", .data = std::move(data)});
+        sock->postEvent({.event = std::move(event), .data = std::move(data)});
+}
+
+static void send(std::string&& data) {
+    post("liftoffswipe", std::move(data));
 }
 
 class CLiftoffGesture : public ITrackpadGesture {
@@ -114,8 +121,10 @@ static int luaBind(lua_State* L) {
     return 1;
 }
 
-// hl.plugin.liftoff.set_open(open), renewed by the shell while the overview is up
+// hl.plugin.liftoff.set_open(open, x, y, w, h), renewed by the shell while the
+// overview is up, with the part of the screen it takes
 static int luaSetOpen(lua_State* L) {
+    g_area = CBox{luaL_optnumber(L, 2, 0), luaL_optnumber(L, 3, 0), luaL_optnumber(L, 4, 0), luaL_optnumber(L, 5, 0)};
     g_swipe.setOpen(lua_toboolean(L, 1), now());
     return 0;
 }
@@ -167,9 +176,31 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         } else if (e.state == WL_KEYBOARD_KEY_STATE_PRESSED && g_swipe.isOpen(now()) && closesWindow(e.keycode)) {
             g_heldKey      = e.keycode;
             info.cancelled = true;
-            if (const auto& sock = IPC::Socket2::sock())
-                sock->postEvent({.event = "liftoffclear", .data = ""});
+            post("liftoffclear");
         }
+    });
+
+    // Super + drag moves a window on the desktop, and would move one hidden behind
+    // the overview. Over the overview it drags what you see; the pointer itself
+    // the shell can follow, only the button never gets that far.
+    g_onButton = Event::bus()->m_events.input.mouse.button.listen([](const IPointer::SButtonEvent& e, Event::SCallbackInfo& info) {
+        constexpr uint32_t LEFT = 0x110, RIGHT = 0x111; // BTN_LEFT, BTN_RIGHT
+        if (e.button != LEFT && e.button != RIGHT)
+            return;
+        const uint32_t bit = e.button == LEFT ? 1 : 2;
+        if (e.state == WL_POINTER_BUTTON_STATE_RELEASED) {
+            if (!(g_heldButtons & bit))
+                return;
+            g_heldButtons &= ~bit;
+        } else {
+            const auto mods = g_pInputManager->getModsFromAllKBs() & ~(Input::HL_MODIFIER_CAPS | Input::HL_MODIFIER_MOD2);
+            if (!g_swipe.isOpen(now()) || mods != Input::HL_MODIFIER_META || !g_area.containsPoint(g_pInputManager->getMouseCoordsInternal()))
+                return;
+            g_heldButtons |= bit;
+        }
+        info.cancelled = true;
+        if (e.button == LEFT)
+            post("liftoffgrab", e.state == WL_POINTER_BUTTON_STATE_RELEASED ? "0" : "1");
     });
 
     return {.name = "liftoff", .description = "Lets the Liftoff overview follow your fingers", .author = "itskaitou", .version = "0.1.0"};
@@ -180,6 +211,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_onUpdate.reset();
     g_onEnd.reset();
     g_onKey.reset();
+    g_onButton.reset();
     // Its code goes away with this library, so it cannot stay registered.
     unbind();
 }

@@ -16,6 +16,7 @@ Item {
   signal swipe(string kind, real a, real b)
   signal toggled()
   signal clear()  // Super + W while the overview is up
+  signal grab(bool down) // Super + left button, over the overview
   signal rested() // something about the windows changed a moment ago
 
   // Something fullscreen gets the screen to itself while the overview is closed.
@@ -89,7 +90,7 @@ Item {
       })
     }
     ids.sort(function(a, b) { return a - b })
-    return { monitor: m.name, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins }
+    return { monitor: m.name, at: { x: m.x, y: m.y }, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins }
   }
 
   // Omarchy gives each monitor its own ten workspaces: stay inside them.
@@ -118,6 +119,16 @@ Item {
     if (t && n > 0) Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })")
   }
 
+  // Two workspaces trade numbers, so everything on them stays just as it was
+  // arranged. All in one go, by way of a number nothing uses.
+  function swapWorkspaces(a, b) {
+    if (!(a > 0) || !(b > 0) || a === b) return
+    var spare = 9000, all = Hyprland.workspaces.values
+    while (all.some(function(w) { return w.id === spare })) spare++
+    var step = function(from, to) { return "hl.dispatch(hl.dsp.workspace.change_id({ workspace = \"" + Math.round(from) + "\", id = " + Math.round(to) + " })) " }
+    Hyprland.dispatch("function() " + step(a, spare) + step(b, a) + step(spare, b) + "end")
+  }
+
   // Asks every window there to close, the tabs hidden in a group too. One with
   // something unsaved may ask first, and stay.
   function clearWorkspace(n) {
@@ -130,8 +141,9 @@ Item {
 
   // Lets the native plugin claim swipes and Super + W while the overview is up. It forgets
   // after five seconds, so this is repeated for as long as that is true.
-  function setOpen(open) {
-    Hyprland.dispatch("function() local p = hl.plugin and hl.plugin.liftoff; if p then p.set_open(" + (open === true) + ") end end")
+  function setOpen(open, snap) {
+    var a = open === true && snap ? [snap.at.x + snap.area.x, snap.at.y + snap.area.y, snap.area.w, snap.area.h].map(Number) : [0, 0, 0, 0]
+    Hyprland.dispatch("function() local p = hl.plugin and hl.plugin.liftoff; if p then p.set_open(" + (open === true) + ", " + a.join(", ") + ") end end")
   }
 
   Connections {
@@ -144,7 +156,8 @@ Item {
         return
       }
       if (name === "liftoffclear") { root.clear(); return }
-      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
+      if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
+      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }
   Timer { id: rest; interval: 500; onTriggered: root.rested() }

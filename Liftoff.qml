@@ -104,6 +104,12 @@ Item {
     if (!shown || !desktop) return
     var s = desktop.snapshot()
     if (!s || (snap && s.monitor !== snap.monitor)) return
+    if (swapped) {
+      if (s.wins.some(function(w) { return swapped[w.id] && swapped[w.id] !== w.ws })) return // not come through yet
+      swapped = null
+      swapGiveUp.stop()
+    }
+    if (going && target === 0 && s.cur === going.from && s.cur !== going.ws) goAgain()
     // Until it is dropped, a held window stays where it was picked up.
     var from = {}
     if (dropped) {
@@ -132,6 +138,7 @@ Item {
     function onToggled() { root.toggle() }
     function onRested() { root.prepare() }
     function onClear() { root.clear() }
+    function onGrab(down) { if (!down) root.lift(pointer.mouseX, pointer.mouseY); else if (pointer.containsMouse) root.press(pointer.mouseX, pointer.mouseY) }
     function onSwipe(kind, a, b) {
       if (kind === "begin") root.swipeBegin()
       else if (kind === "update") root.swipeMove(a, b)
@@ -179,7 +186,11 @@ Item {
       var r = raw[k], f = off[k]
       d[k] = f ? { x: r.x + f.x, y: r.y + f.y, k: r.k + f.k, nw: r.nw + f.nw, nh: r.nh + f.nh, o: Math.max(0, Math.min(1, r.o + f.o)) } : r
     }
-    if (held && held.moved) d["w" + held.id] = { x: held.x - held.gx * held.nw * held.k, y: held.y - held.gy * held.nh * held.k, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
+    if (held && held.moved && held.ws) {
+      var at = d["p" + held.ws] = { x: held.x - held.gx * held.nw * held.k, y: held.y - held.gy * held.nh * held.k, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
+      on(held.ws).forEach(function(w) { d["w" + w.id] = { x: at.x + w.x * at.k, y: at.y + w.y * at.k, k: at.k, nw: w.w, nh: w.h, o: 1 } })
+    }
+    else if (held && held.moved) d["w" + held.id] = { x: held.x - held.gx * held.nw * held.k, y: held.y - held.gy * held.nh * held.k, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
     else if (dropped) d["w" + dropped.id] = dropped.at
     disp = d
   }
@@ -278,7 +289,7 @@ Item {
     var s = desktop.snapshot()
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
-    query = ""; ring = false; prefsOpen = false; held = null; dropped = null; off = {}; ringOff = null
+    query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
     superDown = false; clearing = 0; spent = null
     names()
     sel = favourite(cur)
@@ -310,6 +321,7 @@ Item {
     mark("closed")
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
+    going = null; again.stop()
     held = null; dropped = null; prefsOpen = false
     if (desktop) desktop.watching = false
     prepare()
@@ -319,10 +331,11 @@ Item {
     target = to
     // 2 is a brisk drag, 4 a flick.
     closeW = pace || 22
+    if (to) going = null
     if (to) openW = 17 + 13 * Math.max(0, Math.min(1, ((speed || 0) - 2) / 2))
     vel = Motion.landing(speed === undefined ? vel : speed, to - p, to ? openW : closeW)
     if (to === 0 && p <= 0 && vel < 0) vel = 0 // already home
-    if (desktop) desktop.setOpen(to === 1)
+    if (desktop) desktop.setOpen(to === 1, snap)
     tick.start()
   }
   // Picking somewhere to go is a decision: set off at once and arrive fast.
@@ -339,12 +352,23 @@ Item {
     if (look !== cur) rebase(function() { look = cur })
     aim(0, speed)
   }
+  // Where we are landing. Letting go of the keyboard can make Hyprland focus the
+  // window we came from, and take its workspace back with it, most of all after
+  // a quick tap. So say it again once the keyboard is free, and if it happens.
+  property var going: null
+  function send(to) {
+    going = to
+    if (to.id) desktop.focusWindow(to.id)
+    else if (to.tries || to.ws !== snap.cur) desktop.focusWorkspace(to.ws)
+    if (!to.tries) again.restart()
+  }
+  function goAgain() { if (going && target === 0 && !swiping && going.tries++ < 4) send(going) }
+  Timer { id: again; interval: 60; onTriggered: root.goAgain() }
   function jump(ws, id) {
     if (!snap || ids.indexOf(ws) === -1) return
     cancelDrag()
     // Switch underneath straight away, so the desktop is ready when we land.
-    if (id) desktop.focusWindow(id)
-    else if (ws !== snap.cur) desktop.focusWorkspace(ws)
+    send({ ws: ws, id: id || "", from: snap.cur, tries: 0 })
     rebase(function() { cur = ws; look = ws; if (id) sel = id })
     query = ""; ring = false; prefsOpen = false
     land()
@@ -355,7 +379,7 @@ Item {
     if (!n) return
     var a = snap.area, d = disp.plus, from = {}
     from["p" + n] = { x: d.x, y: d.y, k: d.nw / a.w, nw: a.w, nh: a.h, o: 1 }
-    desktop.focusWorkspace(n)
+    send({ ws: n, id: "", from: snap.cur, tries: 0 })
     rebase(function() {
       snap = Object.assign({}, snap, { ids: ids.concat([n]).sort(function(x, y) { return x - y }) })
       cur = n; look = n; sel = ""
@@ -368,7 +392,7 @@ Item {
     // While the overview is up the native plugin has to keep hearing so.
     interval: 2000; repeat: true
     running: root.shown && root.target === 1
-    onTriggered: root.desktop.setOpen(true)
+    onTriggered: root.desktop.setOpen(true, root.snap)
   }
 
   // The first frames wait for the pictures of the current workspace, so the
@@ -542,6 +566,19 @@ Item {
     for (var i = 0; i < ids.length; i++) if (inside(box("p" + ids[i]), x, y)) return ids[i]
     return 0
   }
+  // The strip above a workspace, with its number: take the whole thing by that.
+  readonly property int headH: 25
+  function headAt(x, y) {
+    if (prefs.view === "spread") return 0
+    for (var i = 0; i < ids.length; i++) { var b = box("p" + ids[i]); if (b.o > 0.5 && inside({ x: b.x, y: b.y - headH, w: b.w, h: headH }, x, y)) return ids[i] }
+    return 0
+  }
+  readonly property int gripped: target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse && !windowAt(pointer.mouseX, pointer.mouseY) ? headAt(pointer.mouseX, pointer.mouseY) : 0
+  // Where a held workspace would go: by the places themselves, as it is over them.
+  function slotAt(x, y) {
+    for (var i = 0; i < ids.length; i++) { var r = raw["p" + ids[i]]; if (inside({ x: r.x, y: r.y - headH, w: r.nw * r.k, h: r.nh * r.k + headH }, x, y)) return ids[i] }
+    return 0
+  }
   function atPlus(x, y) { return disp.plus && disp.plus.o > 0.5 && inside(box("plus"), x, y) }
 
   // Super + W closes everything on the workspace under the pointer. While Super
@@ -559,7 +596,7 @@ Item {
   readonly property int aimed: superDown ? under : 0
   function clear() {
     var ws = under
-    if (!ws || swiping || dropped || !on(ws).length) return
+    if (!ws || swiping || dropped || swapped || !on(ws).length) return
     clearing = ws
     spent = { x: pointer.mouseX, y: pointer.mouseY }
     clearGiveUp.restart()
@@ -573,17 +610,18 @@ Item {
   Timer { id: dropGiveUp; interval: 400; onTriggered: { root.dropped = null; root.follow(); root.compose() } }
 
   function press(x, y) {
-    if (target !== 1 || p < 0.35 || swiping || dropped) return
+    if (target !== 1 || p < 0.35 || swiping || dropped || swapped || held) return
     if (prefsOpen) { prefsOpen = false; return }
     var w = windowAt(x, y)
-    if (!w) { held = { none: true, sx: x, sy: y }; return }
-    var d = disp["w" + w.id]
+    var ws = w ? 0 : workspaceAt(x, y) || headAt(x, y)
+    if (!w && !ws) { held = { none: true, sx: x, sy: y }; return }
+    var d = disp[w ? "w" + w.id : "p" + ws]
     held = {
-      id: w.id, from: w.ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
+      id: w ? w.id : "", ws: ws, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
       gx: (x - d.x) / (d.nw * d.k), gy: (y - d.y) / (d.nh * d.k),
       k: d.k, want: d.k, vk: 0, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
     }
-    pressed = w.id
+    pressed = held.id
   }
   function drag(x, y) {
     var h = held
@@ -604,9 +642,9 @@ Item {
     h.vx += ((x - h.x) / dt - h.vx) * 0.5
     h.vy += ((y - h.y) / dt - h.vy) * 0.5
     h.t = now; h.x = x; h.y = y
-    h.over = atPlus(x, y) ? -1 : workspaceAt(x, y)
+    h.over = h.ws ? slotAt(x, y) : atPlus(x, y) ? -1 : workspaceAt(x, y)
     var small = raw["p" + (h.over > 0 ? h.over : h.from)].k
-    h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * 1.35 : small * 1.04
+    h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * (h.ws ? 1.04 : 1.35) : small * 1.04
     held = h
     heldChanged()
     compose()
@@ -619,7 +657,13 @@ Item {
     if (h.none) {
       if (Math.hypot(x - h.sx, y - h.sy) > 12) return
       if (atPlus(x, y)) fresh()
-      else { var ws = workspaceAt(x, y); if (ws) jump(ws); else leave() }
+      else leave()
+      return
+    }
+    if (h.ws) {
+      if (!h.moved) jump(h.ws)
+      else if (h.over > 0 && h.over !== h.ws) swap(h.ws, h.over)
+      else settle(h)
       return
     }
     if (!h.moved) {
@@ -640,6 +684,32 @@ Item {
     f["w" + h.id] = at
     rebase(function() {}, f)
   }
+  // Back to its own place, at the speed it was let go.
+  function settle(h) {
+    var f = {}, at = resting(h)
+    f["p" + h.ws] = at
+    on(h.ws).forEach(function(w) { var d = disp["w" + w.id]; f["w" + w.id] = { x: d.x, y: d.y, k: d.k, nw: d.nw, nh: d.nh, o: 1, v: at.v } })
+    rebase(function() {}, f)
+  }
+  // The two trade places here at once; Hyprland follows, and is not asked where
+  // anything is until it has.
+  property var swapped: null
+  Timer { id: swapGiveUp; interval: 600; onTriggered: { root.swapped = null; root.follow() } }
+  function swap(a, b) {
+    var other = function(n) { return n === a ? b : n === b ? a : n }
+    var from = {}, want = {}
+    from["p" + b] = disp["p" + a]
+    from["p" + a] = disp["p" + b]
+    rebase(function() {
+      snap = Object.assign({}, snap, { cur: other(snap.cur), wins: wins.map(function(w) { return Object.assign({}, w, { ws: other(w.ws) }) }) })
+      cur = other(cur); look = other(look)
+    }, from)
+    wins.forEach(function(w) { if (w.ws === a || w.ws === b) want[w.id] = w.ws })
+    swapped = want
+    swapGiveUp.restart()
+    desktop.swapWorkspaces(a, b)
+    desktop.refresh()
+  }
   function resting(h) {
     var quiet = Date.now() - h.t > 80
     return {
@@ -651,6 +721,7 @@ Item {
     var h = held
     held = null; pressed = ""
     if (!h || !h.moved) return
+    if (h.ws) { settle(h); return }
     var f = {}
     f["w" + h.id] = resting(h)
     rebase(function() {}, f)
@@ -736,7 +807,7 @@ Item {
           model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids }
           Plate {
             required property int modelData
-            z: modelData === root.big ? 20 : 10
+            z: root.held && root.held.moved && root.held.ws === modelData ? 700 : modelData === root.big ? 20 : 10
             r: root.disp["p" + modelData] || null
             area: panel.area
             screen: Qt.size(panel.width, panel.height)
@@ -796,6 +867,7 @@ Item {
             picture: root.desktop ? root.desktop.picture : null
             r: root.disp["w" + modelData] || null
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
+            readonly property bool carried: root.held !== null && root.held.moved === true && w !== null && root.held.ws === w.ws
             pressed: root.pressed === modelData
             live: root.shown && root.revealed
             dimmed: w !== null && (w.ws === root.clearing || (root.query !== "" && !root.hit(w)))
@@ -804,7 +876,7 @@ Item {
             // overview opens that hands over to the selection.
             line: lifted || (root.p < 0.02 && w && w.ws === root.cur && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
               ? Commons.Color.accent : Qt.rgba(0.35, 0.35, 0.35, 0.67)
-            z: lifted ? 800 : (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
+            z: lifted ? 800 : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
             onReadyChanged: root.maybeReveal()
           }
         }
@@ -812,7 +884,7 @@ Item {
         Rectangle {
           // where you are
           readonly property var b: root.box("p" + root.cur)
-          z: 310
+          z: root.held && root.held.moved && root.held.ws === root.cur ? 780 : 310
           x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
           visible: opacity > 0
           opacity: root.prefs.view === "spread" ? 0 : root.labels * b.o
@@ -850,15 +922,24 @@ Item {
 
         Repeater {
           model: ScriptModel { values: root.prefs.view === "spread" ? [] : root.ids }
-          Row {
+          Item {
             id: head
             required property int modelData
             readonly property var b: root.box("p" + modelData)
             readonly property bool here: modelData === root.cur
-            z: 330
-            x: Math.round(b.x); y: Math.round(b.y - 25)
+            readonly property bool hot: root.held ? root.held.ws === modelData : root.gripped === modelData
+            z: root.held && root.held.moved && root.held.ws === modelData ? 805 : 330
+            x: Math.round(b.x); y: Math.round(b.y - root.headH)
             visible: opacity > 0
             opacity: root.labels * b.o
+            width: b.w; height: Style.space(19)
+            // Lit up under the pointer: this is the handle.
+            Rectangle {
+              anchors.fill: parent
+              color: Qt.alpha(Commons.Color.foreground, 0.16)
+              opacity: head.hot ? 1 : 0
+              Behavior on opacity { NumberAnimation { duration: Style.duration(100) } }
+            }
             Rectangle {
               width: Math.max(Style.space(19), num.implicitWidth + 8); height: Style.space(19)
               color: head.here ? Commons.Color.foreground : "transparent"
@@ -881,7 +962,7 @@ Item {
             readonly property var b: root.box("w" + modelData)
             readonly property bool below: root.prefs.view === "spread"
             readonly property bool up: root.held !== null && root.held.moved === true && root.held.id === modelData
-            z: up ? 810 : w && w.ws === root.big ? 345 : 340
+            z: up ? 810 : root.held && root.held.moved && w && root.held.ws === w.ws ? 806 : w && w.ws === root.big ? 345 : 340
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
             icon: w ? root.iconFor(w.cls) : ""
@@ -902,7 +983,7 @@ Item {
           // Windows sliding under a resting pointer are not a choice.
           property real lx: -1
           property real ly: -1
-          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
+          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
           onPressed: function(m) { root.press(m.x, m.y) }
           onPositionChanged: function(m) {
             if (m.x === lx && m.y === ly) return
