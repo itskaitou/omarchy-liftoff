@@ -267,6 +267,8 @@ Item {
     snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}
     names()
     compose()
+    // Wait on the screen in use, so it is ready there and in nobody's way elsewhere.
+    if (standby && panel.screen && panel.screen.name !== s.monitor) panel.remap()
     standby = true
   }
   function begin() {

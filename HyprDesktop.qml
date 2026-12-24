@@ -17,11 +17,9 @@ Item {
   signal toggled()
   signal rested() // something about the windows changed a moment ago
 
-  // Something fullscreen gets the screen to itself, with nothing of ours over it.
-  readonly property bool fullscreen: {
-    var m = Hyprland.focusedMonitor
-    return !!m && !!m.activeWorkspace && m.activeWorkspace.hasFullscreen
-  }
+  // Something fullscreen gets the screen to itself while the overview is closed.
+  readonly property bool fullscreen: covered(Hyprland.focusedMonitor)
+  function covered(m) { return !!m && !!m.activeWorkspace && m.activeWorkspace.hasFullscreen }
 
   // A live picture of one window, at whatever size it is given.
   readonly property Component picture: Component {
@@ -75,7 +73,7 @@ Item {
     if (!m || !m.activeWorkspace || !(m.scale > 0)) return null
     var ipc = m.lastIpcObject || {}, turned = (ipc.transform || 0) % 2 === 1
     var w = (turned ? m.height : m.width) / m.scale, h = (turned ? m.width : m.height) / m.scale
-    var r = ipc.reserved || [0, 0, 0, 0]
+    var r = !covered(m) && ipc.reserved || [0, 0, 0, 0] // fullscreen, there is no bar to leave alone
     var area = { x: r[0], y: r[1], w: w - r[0] - r[2], h: h - r[1] - r[3] }
     var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = Hyprland.toplevels.values
     for (var i = 0; i < all.length; i++) {

@@ -17,7 +17,7 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 ~/.config/omarchy/plugins/itskaitou.liftoff/setup.sh on
 ```
 
-`setup.sh` builds a small Hyprland plugin (it needs `cmake` and a C++ compiler) and gives it the three-finger swipe up. That swipe normally opens Omarchy's console, which stays on `Super + backtick`. None of your own config files are edited. If the plugin cannot be built, the swipe still opens the overview, in one motion.
+`setup.sh` builds a small Hyprland plugin (it needs `cmake` and a C++ compiler) and gives it the three-finger swipe up. On a stock Omarchy that swipe opens the console, which stays on `Super + backtick`. None of your Hyprland config is edited, and `setup.sh off` gives the swipe back to whatever had it. If the plugin cannot be built, the swipe still opens the overview, in one motion.
 
 ## Use
 
@@ -44,10 +44,11 @@ To open it with a key instead, bind `hl.dsp.global("liftoff:toggle")`.
 ## Good to know
 
 - Pictures of your windows stay in memory and are never saved or sent anywhere.
-- It stands by, unseen, so a swipe starts at once. That costs some memory and no CPU, and it steps aside for fullscreen windows.
+- It stands by, unseen, so a swipe starts at once. That costs some memory and no CPU, and it steps aside while something is fullscreen.
 - The Hyprland plugin only fits the Hyprland it was built for. After an update it is built again at the next login.
 - After `omarchy plugin update`, log out and in to get the new version.
-- Tested on Hyprland 0.57.2 with one screen. Several screens are untested.
+- It opens on the screen in use and shows that screen's workspaces.
+- Tested on Hyprland 0.57.2.
 
 ## Remove
 

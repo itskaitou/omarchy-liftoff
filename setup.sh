@@ -1,7 +1,7 @@
 #!/bin/bash
 # Gives three fingers up to Liftoff.
 #   ./setup.sh on    build the Hyprland plugin and set the swipe
-#   ./setup.sh off   give the swipe back to Omarchy
+#   ./setup.sh off   give the swipe back
 # None of your own config files are edited: the swipe lives in a file of its own
 # among Omarchy's toggles, which Hyprland reads at login and at every reload.
 set -euo pipefail
@@ -32,7 +32,7 @@ off)
   rm -rf "$data/native"
   rm -f "$data/liftoff.so" "$data/load.sh" "$data/build.log"
   rmdir "$data" 2>/dev/null || true
-  echo "Three fingers up opens the console again."
+  echo "Three fingers up is back to what it was."
   ;;
 *) echo "Usage: ./setup.sh on|off"; exit 1 ;;
 esac
