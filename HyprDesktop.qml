@@ -82,6 +82,7 @@ Item {
         try { JSON.parse(text).forEach(function(c) { there[root.plain(c.address)] = true }) } catch (e) { return }
         // Only those known before asking: a newer one is not in the answer yet.
         root.asked.forEach(function(id) { if (!there[id]) { root.gone[id] = true; lost = true } })
+        root.asked = []
         if (lost) { settle.restart(); if (!root.watching) root.rested() }
       }
     }
@@ -254,7 +255,13 @@ Item {
     target: Hyprland
     function onRawEvent(event) {
       var name = String(event.name)
-      if (name === "openwindow") delete root.gone[root.plain(String(event.data).split(",")[0])]
+      if (name === "openwindow") {
+        // Quickshell can list a window before it is up, when Hyprland does not
+        // yet: an answer still on its way must not count this one as gone.
+        var id = root.plain(String(event.data).split(",")[0])
+        delete root.gone[id]
+        root.asked = root.asked.filter(function(a) { return a !== id })
+      }
       if (name === "closewindow") { root.gone[root.plain(event.data)] = true; settle.restart() }
       if (name === "configreloaded") { scrollSpeed.running = true; scrollWay.running = true }
       if (name === "liftoffswipe") {
