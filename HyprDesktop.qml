@@ -50,7 +50,7 @@ Item {
       Timer {
         interval: parent.lost ? 30 : 400
         repeat: true
-        running: parent.toplevel !== null && !root.parting[parent.windowId] && !parent.hasContent && parent.tries < 10
+        running: parent.toplevel !== null && !root.hushed[parent.windowId] && !parent.hasContent && parent.tries < 10
         onTriggered: { parent.tries++; parent.lost = false; parent.renew() }
       }
       paintCursor: false
@@ -192,13 +192,17 @@ Item {
   // picture of one that closed a moment ago ends the connection, and with it the
   // whole shell. Stopped for a while after too, for one that is slow to close.
   property var parting: ({})
+  // One that stays after all, and lost its picture meanwhile, may ask for another sooner.
+  property var hushed: ({})
   property var leaving: []
   function part(ids) {
     var p = Object.assign({}, parting)
     ids.forEach(function(id) { p[id] = true })
     parting = p
+    hushed = p
     leaving = leaving.concat(ids)
     partNow.restart()
+    hushOver.restart()
     partOver.restart()
   }
   Timer {
@@ -210,6 +214,7 @@ Item {
       ids.forEach(function(id) { var t = root.target(id); if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })") })
     }
   }
+  Timer { id: hushOver; interval: 1500; onTriggered: root.hushed = ({}) }
   Timer { id: partOver; interval: 5000; onTriggered: root.parting = ({}) }
   function closeWindow(id) { part([id]) }
   // Asks every window there to close, the tabs hidden in a group too. One with

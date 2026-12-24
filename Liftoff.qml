@@ -981,17 +981,20 @@ Item {
     var r = rail, a = snap.area
     return { x: r.x + (n - r.base - 1) * (r.w + r.gap), y: r.y, k: r.w / a.w, nw: a.w, nh: a.h, o: 0 }
   }
-  // Over the rail it hangs just below it, clear of the numbers.
+  // What is held never covers the numbers: nearing them it gets smaller, and it
+  // stops just below them.
+  function under(h) { return rail.y + rail.h + 4 + (h.ws ? headH + 4 : 8) }
+  function least(h) { return Math.min(raw["p" + h.from].k, Style.space(190) / h.nw) }
   function heldAt(h) {
-    var x = h.x - h.gx * h.nw * h.k, y = h.y - h.gy * h.nh * h.k
-    return { x: x + (h.x - h.nw * h.k / 2 - x) * h.dock, y: y + (rail.y + rail.h + 16 + (h.ws ? headH : 0) - y) * h.dock }
+    var low = under(h), x = h.x - h.gx * h.nw * h.k, y = Math.max(low, h.y - h.gy * h.nh * h.k)
+    return { x: x + (h.x - h.nw * h.k / 2 - x) * h.dock, y: y + (low - y) * h.dock }
   }
   function retarget(h, x, y) {
     h.rail = railAt(x, y)
     if (h.rail) {
       openGap(null)
       h.over = ids.indexOf(h.rail) === -1 ? 0 : h.rail
-      h.want = Math.min(raw["p" + h.from].k, Style.space(190) / h.nw)
+      h.want = least(h)
       held = h
       heldChanged()
       return
@@ -1004,6 +1007,10 @@ Item {
     openGap(aim.gap || null)
     // Small enough to sit in the slot, so you see where it is going.
     if (gap && gap.at < ids.length && inside({ x: raw.slot.x - 40, y: raw.slot.y - headH, w: raw.slot.nw + 80, h: raw.slot.nh + headH }, x, y)) h.want = Math.min(small, raw.slot.nw * 0.74 / h.nw, raw.slot.nh * 0.62 / h.nh)
+    // The last stretch, but never so much of the way that picking it up is enough.
+    var end = rail.y + rail.h + 10, zone = Math.min(120, (h.sy - end) * 0.8)
+    if (zone > 8) h.want = Math.min(h.want, least(h) + Math.max(0, small * 1.04 - least(h)) * Math.max(0, Math.min(1, (y - end) / zone)))
+    if (h.gy > 0) h.want = Math.min(h.want, Math.max(least(h), (y - under(h)) / (h.gy * h.nh)))
     held = h
     heldChanged()
   }
@@ -1465,6 +1472,7 @@ Item {
             if (m.x === lx && m.y === ly) return
             var first = lx < 0
             lx = m.x; ly = m.y
+            if (root.spent && Math.hypot(m.x - root.spent.x, m.y - root.spent.y) >= 8) root.spent = null
             if (!first) root.drag(m.x, m.y)
           }
           onReleased: function(m) { root.lift(m.x, m.y) }
@@ -1475,10 +1483,11 @@ Item {
           // the rail: every number there is. Bright is in use, with a tick for each
           // window; faint is free, and gets an outline while there is something to drop.
           id: railBox
+          // (above what is held, in any case)
           readonly property var r: root.rail
           readonly property bool taking: root.held !== null && root.held.moved === true
           readonly property int aimed: root.held && root.held.rail ? root.held.rail : root.railHot
-          z: 790
+          z: 815
           x: r.x; y: r.y - 10 * (1 - root.labels)
           width: 10 * r.w + 9 * r.gap; height: r.h
           opacity: root.labels
