@@ -6,7 +6,7 @@ hl.layer_rule({ match = { namespace = "^liftoff$" }, no_anim = true, animation =
 
 -- Three fingers up: follow the fingers if the Hyprland plugin is loaded,
 -- otherwise open in one motion.
-hl.gesture({ fingers = 3, direction = "up", action = "unset" })
+pcall(hl.gesture, { fingers = 3, direction = "up", action = "unset" }) -- there may be none
 if not (hl.plugin and hl.plugin.liftoff and hl.plugin.liftoff.bind(3)) then
   hl.gesture({ fingers = 3, direction = "up", action = function() hl.dispatch(hl.dsp.global("liftoff:toggle")) end })
 end

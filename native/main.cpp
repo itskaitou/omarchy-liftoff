@@ -134,7 +134,9 @@ APICALL EXPORT std::string PLUGIN_API_VERSION() {
 }
 
 APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
-    g_handle = handle;
+    g_handle      = handle;
+    g_heldButtons = 0; // these can outlive an unload
+    g_heldKey.reset();
 
     // Built for another Hyprland, the structs may not line up. Refuse to load
     // rather than bring the desktop down; the overview works without us.
