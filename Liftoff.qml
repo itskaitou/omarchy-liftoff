@@ -52,7 +52,7 @@ Item {
   readonly property var keys: ["x", "y", "k", "nw", "nh", "o"]
   readonly property bool still: Style.duration(100) === 0 // animations are off
   property real openW: 17 // a flick opens a little quicker, see aim()
-  property real closeW: 22 // going to a window is quicker, see land()
+  property real closeW: 32 // going to a window is quicker, see land()
 
   // ---- preferences
   FileView {
@@ -264,7 +264,7 @@ Item {
       from.slot = { x: s.x + s.nw / 2, y: s.y, k: 1, nw: 0, nh: s.nh, o: 0 }
     }
     rebase(function() { gap = to }, from)
-    for (var k in off) off[k].pace = 32
+    for (var k in off) off[k].pace = 42
   }
   // Which workspace a held window is over, or else the gap it would open. Asked of
   // the layout before anything moved apart, or the answer would chase itself.
@@ -390,7 +390,7 @@ Item {
       var f = off[k], alive = false
       for (var i = 0; i < keys.length; i++) {
         var a = keys[i], eps = a === "k" || a === "o" ? 0.0004 : 0.12
-        s = Motion.spring(f[a], f.v[a], f.pace || 21, dt)
+        s = Motion.spring(f[a], f.v[a], f.pace || 32, dt)
         f[a] = s[0]; f.v[a] = s[1]
         if (Math.abs(s[0]) > eps || Math.abs(s[1]) > eps * 20) alive = true
       }
@@ -398,13 +398,13 @@ Item {
       else delete off[k]
     }
     if (held && held.moved) {
-      s = Motion.spring(held.k - held.want, held.vk, 26, dt)
+      s = Motion.spring(held.k - held.want, held.vk, 38, dt)
       held.k = held.want + s[0]; held.vk = s[1]
       if (Math.abs(s[0]) > 0.0005) busy = true
     }
     if (ringOff) {
       var on = false
-      for (var j = 0; j < 4; j++) { var e = "xywh"[j]; s = Motion.spring(ringOff[e], ringOff.v[e], 38, dt); ringOff[e] = s[0]; ringOff.v[e] = s[1]; if (Math.abs(s[0]) > 0.2) on = true }
+      for (var j = 0; j < 4; j++) { var e = "xywh"[j]; s = Motion.spring(ringOff[e], ringOff.v[e], 52, dt); ringOff[e] = s[0]; ringOff.v[e] = s[1]; if (Math.abs(s[0]) > 0.2) on = true }
       if (on) { busy = true; ringOff = ringOff } else ringOff = null
       ringMoved()
     }
@@ -481,10 +481,11 @@ Item {
   }
   function aim(to, speed, pace) {
     target = to
-    // 2 is a brisk drag, 4 a flick.
-    closeW = pace || 22
+    // Letting go of a slow swipe settles gently; 2 is a brisk drag, 4 a flick, and a
+    // key press (no speed at all) wants to be there.
+    closeW = pace || 32
     if (to) going = null
-    if (to) openW = 17 + 13 * Math.max(0, Math.min(1, ((speed || 0) - 2) / 2))
+    if (to) openW = speed === undefined ? 29 : 17 + 17 * Math.max(0, Math.min(1, (speed - 1.2) / 2.2))
     vel = Motion.landing(speed === undefined ? vel : speed, to - p, to ? openW : closeW)
     if (to === 0 && p <= 0 && vel < 0) vel = 0 // already home
     if (desktop) desktop.setOpen(to === 1, snap)
@@ -493,7 +494,7 @@ Item {
   // Picking somewhere to go is a decision: set off at once and arrive fast.
   function land() {
     mark("picked")
-    aim(0, -5, 31)
+    aim(0, -6, 41)
   }
   function open(payload) { if (begin()) aim(1) }
   function close() { if (shown) leave() }
@@ -654,7 +655,7 @@ Item {
     if (Motion.releaseOpens(reached, v)) {
       aim(1, p > 1 ? 0 : v)
       // Nothing seen yet: keep the push, but not so much that it is a blur.
-      if (late) vel = Math.min(vel, 7)
+      if (late) vel = Math.min(vel, 9)
     }
     else leave(late ? 0 : v)
   }
@@ -771,7 +772,7 @@ Item {
     if (held || !shown || risen === gripped) return
     var quiet = Object.keys(off).length === 0
     rebase(function() { risen = gripped })
-    if (quiet) for (var k in off) off[k].pace = 45 // as quick as the bar, unless things are on their way elsewhere
+    if (quiet) for (var k in off) off[k].pace = 55 // as quick as the bar, unless things are on their way elsewhere
   }
   // Where a held workspace would go: by the places themselves, as it is over them.
   function slotAt(x, y) {
@@ -1191,7 +1192,7 @@ Item {
           z: 320
           visible: opacity > 0
           opacity: root.ring && root.sel !== "" && root.target === 1 && root.p > 0.5 && root.aimed === 0 && !(root.held && root.held.moved) ? 1 : 0
-          Behavior on opacity { NumberAnimation { duration: Style.duration(100) } }
+          Behavior on opacity { NumberAnimation { duration: Style.duration(70) } }
           color: "transparent"
           border.width: 3
           border.color: Commons.Color.accent
@@ -1383,8 +1384,8 @@ Item {
           y: prefsButton.y - height - 10 + (root.prefsOpen ? 0 : 6)
           opacity: root.prefsOpen ? 1 : 0
           visible: opacity > 0
-          Behavior on opacity { NumberAnimation { duration: Style.duration(root.prefsOpen ? 160 : 110); easing.type: Easing.OutCubic } }
-          Behavior on y { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+          Behavior on opacity { NumberAnimation { duration: Style.duration(root.prefsOpen ? 110 : 80); easing.type: Easing.OutCubic } }
+          Behavior on y { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
           onPicked: function(key, value) { root.choose(key, value) }
         }
       }

@@ -30,12 +30,12 @@ Item {
   opacity: r ? r.o * fade : 0
 
   property real fade: dimmed ? 0.14 : 1
-  Behavior on fade { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+  Behavior on fade { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
 
   Item {
     anchors.fill: parent
     scale: root.pressed ? 0.97 : 1
-    Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+    Behavior on scale { NumberAnimation { duration: Style.duration(80); easing.type: Easing.OutCubic } }
 
     RectangularShadow {
       anchors.fill: parent

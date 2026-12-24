@@ -22,7 +22,7 @@ Item {
   transformOrigin: Item.TopLeft
   opacity: r ? r.o * fade : 0
   property real fade: dimmed ? 0.22 : 1
-  Behavior on fade { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+  Behavior on fade { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
 
   RectangularShadow { anchors.fill: parent; blur: 60; offset.y: 12; color: Qt.rgba(0, 0, 0, 0.22) }
   Rectangle { anchors.fill: parent; anchors.margins: -3; color: Qt.alpha(Commons.Color.foreground, 0.26) }
