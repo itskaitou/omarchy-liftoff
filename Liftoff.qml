@@ -51,8 +51,8 @@ Item {
 
   readonly property var keys: ["x", "y", "k", "nw", "nh", "o"]
   readonly property bool still: Style.duration(100) === 0 // animations are off
-  readonly property real openW: 14
-  readonly property real closeW: 21
+  readonly property real openW: 17
+  readonly property real closeW: 22
 
   // ---- preferences
   FileView {
@@ -130,6 +130,7 @@ Item {
     ignoreUnknownSignals: true
     function onChanged() { root.follow() }
     function onToggled() { root.toggle() }
+    function onRested() { root.prepare() }
     function onSwipe(kind, a, b) {
       if (kind === "begin") root.swipeBegin()
       else if (kind === "update") root.swipeMove(a, b)
@@ -186,7 +187,10 @@ Item {
   FrameAnimation {
     id: tick
     running: false
-    onTriggered: root.step(Math.max(0.001, Math.min(0.034, frameTime)))
+    onTriggered: {
+      if (root.timing && root.onScreen) { root.frames++; if (frameTime > 0.025) root.slow++; root.worst = Math.max(root.worst, frameTime) }
+      root.step(Math.max(0.001, Math.min(0.034, frameTime)))
+    }
   }
   // The first drawing of every window is the slowest frame there is. It looks
   // exactly like the desktop, so nothing moves until it is on the screen.
@@ -206,7 +210,7 @@ Item {
     }
     if (swiping) {
       if (lag !== 0) {
-        s = still ? [0, 0] : Motion.spring(lag, lagVel, 16, dt)
+        s = still ? [0, 0] : Motion.spring(lag, lagVel, 22, dt)
         lag = s[0]; lagVel = s[1]
         if (Math.abs(lag) > 0.0005 || Math.abs(lagVel) > 0.005) busy = true
         else lag = lagVel = 0
@@ -245,12 +249,26 @@ Item {
     compose()
     if (!busy) {
       tick.stop()
-      if (p === 0 && target === 0 && !swiping) hide()
+      if (shown && p === 0 && target === 0 && !swiping) hide()
     }
   }
   signal ringMoved()
 
   // ---- opening and closing
+  // Making the window, picturing every app and drawing it all for the first time
+  // takes far longer than a flick. So it is all kept standing by, unseen, and
+  // brought up to date whenever windows come, go or move. Nothing is drawn or
+  // captured in between.
+  property bool standby: false
+  function prepare() {
+    if (shown || !desktop) return
+    var s = desktop.fullscreen ? null : desktop.snapshot()
+    if (!s) { standby = false; return }
+    snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}
+    names()
+    compose()
+    standby = true
+  }
   function begin() {
     if (shown && (p > 0.02 || target === 1)) return true
     if (!desktop) return false
@@ -262,26 +280,35 @@ Item {
     sel = favourite(cur)
     revealed = false
     drawn = 0; lag = 0; lagVel = 0
-    marks = []; mark("begin")
+    marks = []; frames = 0; slow = 0; worst = 0; mark("begin")
     shown = true
     desktop.watching = true
+    if (standby && panel.screen && panel.screen.name !== s.monitor) panel.remap()
+    // Only what is in front of you has to be of this very moment.
+    for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === cur) t.renew() }
     desktop.refresh()
     revealLate.restart()
     compose()
     tick.start()
+    maybeReveal()
     return true
   }
   // Set `timing` to see in the shell's log where an opening spends its time.
   readonly property bool timing: false
   property var marks: []
+  property int frames: 0
+  property int slow: 0
+  property real worst: 0
   function mark(what) { if (timing) marks.push(what + " " + (marks.length ? Date.now() - marks.t0 : (marks.t0 = Date.now(), 0))) }
   Component.onCompleted: if (timing) console.info("liftoff timing: loaded", Qt.resolvedUrl("."))
   onRevealedChanged: if (revealed) mark("pictures")
   function hide() {
-    if (timing) console.info("liftoff timing:", marks.join(", "))
+    if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
+    held = null; dropped = null; prefsOpen = false
     if (desktop) desktop.watching = false
-    snap = null; disp = {}; raw = {}; off = {}; held = null; dropped = null; prefsOpen = false
+    prepare()
+    if (!standby) { snap = null; disp = {}; raw = {}; off = {} }
   }
   function aim(to, speed) {
     target = to
@@ -600,7 +627,7 @@ Item {
   // ---- what it looks like
   OverlayWindow {
     id: panel
-    shown: root.shown
+    shown: root.shown || root.standby
     WlrLayershell.namespace: "liftoff"
     shownKeyboardFocus: root.target === 1 ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
@@ -627,7 +654,9 @@ Item {
       x: panel.area.x; y: panel.area.y
       width: panel.area.w; height: panel.area.h
       clip: true
-      opacity: root.revealed ? 1 : 0
+      // Standing by it is still drawn, once, too faint to change a single
+      // pixel: that is what gets everything loaded.
+      opacity: root.revealed ? 1 : 0.0015
       focus: true
       Keys.onPressed: function(event) { root.key(event) }
 
@@ -725,6 +754,7 @@ Item {
             r: root.disp["w" + modelData] || null
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
             pressed: root.pressed === modelData
+            live: root.shown && root.revealed
             dimmed: root.query !== "" && w !== null && !root.hit(w)
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the

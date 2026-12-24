@@ -15,7 +15,10 @@ Item {
   property bool dimmed: false
   property bool pressed: false
   property bool lifted: false
+  property bool live: false
   readonly property bool ready: view.item ? view.item.ready === true : false
+
+  function renew() { if (view.item && view.item.renew) view.item.renew() }
 
   visible: r !== null && r.o > 0.004
   x: r ? r.x : 0
@@ -55,7 +58,10 @@ Item {
         id: view
         anchors.fill: parent
         sourceComponent: root.picture
-        onLoaded: item.windowId = Qt.binding(function() { return root.windowId })
+        onLoaded: {
+          item.windowId = Qt.binding(function() { return root.windowId })
+          if (item.live !== undefined) item.live = Qt.binding(function() { return root.live })
+        }
         // Shrunk to a quarter, text needs mipmaps or it shimmers.
         layer.enabled: true
         layer.smooth: true

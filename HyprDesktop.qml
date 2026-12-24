@@ -15,6 +15,13 @@ Item {
   signal changed()
   signal swipe(string kind, real a, real b)
   signal toggled()
+  signal rested() // something about the windows changed a moment ago
+
+  // Something fullscreen gets the screen to itself, with nothing of ours over it.
+  readonly property bool fullscreen: {
+    var m = Hyprland.focusedMonitor
+    return !!m && !!m.activeWorkspace && m.activeWorkspace.hasFullscreen
+  }
 
   // A live picture of one window, at whatever size it is given.
   readonly property Component picture: Component {
@@ -22,8 +29,11 @@ Item {
       property string windowId: ""
       readonly property var toplevel: root.toplevelFor(windowId)
       readonly property bool ready: hasContent
-      captureSource: toplevel ? toplevel.wayland : null
-      live: true
+      property bool dropped: false
+      captureSource: toplevel && !dropped ? toplevel.wayland : null
+      live: false
+      // `ready` again once there is a picture from after this call.
+      function renew() { dropped = true; dropped = false }
       paintCursor: false
     }
   }
@@ -107,9 +117,10 @@ Item {
         root.swipe(p[0], Number(p[1]) || 0, Number(p[2]) || 0)
         return
       }
-      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|configreloaded)$/.test(name)) refreshSoon.restart()
+      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }
+  Timer { id: rest; interval: 500; onTriggered: root.rested() }
   Timer { id: refreshSoon; interval: 8; onTriggered: root.refresh() }
 
   Instantiator {
@@ -144,5 +155,5 @@ Item {
     onPressed: root.toggled()
   }
 
-  Component.onCompleted: refresh()
+  Component.onCompleted: { refresh(); rest.start() }
 }
