@@ -24,16 +24,18 @@ clear_copy() {
 case "${1:-}" in
 on)
   clear_copy
-  mkdir -p "$target" "$(dirname "$lib")"
-  git -C "$repo" archive HEAD | tar -x -C "$target"
+  # The shell caches code by path and has no working way to drop it, so every
+  # trial gets a path of its own.
+  run="run-$(date +%s)"
+  mkdir -p "$target/$run" "$(dirname "$lib")"
   touch "$target/$mark"
+  git -C "$repo" archive HEAD | tar -x -C "$target/$run"
   # LIFTOFF_TIMING=1 logs where each opening spends its time.
-  [[ -z ${LIFTOFF_TIMING:-} ]] || sed -i 's/bool timing: false/bool timing: true/' "$target/Liftoff.qml"
+  [[ -z ${LIFTOFF_TIMING:-} ]] || sed -i 's/bool timing: false/bool timing: true/' "$target/$run/Liftoff.qml"
+  jq --arg run "$run" '.entryPoints.overlay = $run + "/" + .entryPoints.overlay' "$repo/manifest.json" >"$target/manifest.json"
   omarchy-shell shell rescanPlugins >/dev/null
   sleep 1
   omarchy plugin enable "$id"
-  # The shell keeps old code cached; only this makes it read the new files.
-  omarchy-shell shell reloadPlugins >/dev/null
   # The overview starts out looking like the desktop, so a fade would only
   # hide the first part of the motion.
   lua 'hl.layer_rule({ match = { namespace = "^liftoff$" }, no_anim = true, animation = "none" })' >/dev/null
