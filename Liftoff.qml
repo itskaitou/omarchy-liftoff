@@ -1008,8 +1008,8 @@ Item {
                 width: parent.width; height: head.height
                 color: Commons.Color.accent
                 Text {
-                  anchors { left: parent.left; right: parent.right; leftMargin: root.headH + 4; rightMargin: root.headH + 4; verticalCenter: parent.verticalCenter }
-                  horizontalAlignment: Text.AlignHCenter
+                  anchors { left: parent.left; right: parent.right; leftMargin: 10; rightMargin: root.headH + 4; verticalCenter: parent.verticalCenter }
+                  horizontalAlignment: Text.AlignLeft
                   textFormat: Text.PlainText
                   text: strings.t("workspace").arg(Commons.I18n.formatNumber((head.modelData - 1) % 10 + 1))
                   elide: Text.ElideRight
