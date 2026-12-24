@@ -13,7 +13,7 @@ tools/try.sh on    # three fingers up opens the overview
 tools/try.sh off   # puts everything back
 ```
 
-This changes no Hyprland config. Build the Hyprland plugin first if you want the overview to follow your fingers.
+This edits none of your Hyprland config. Build the Hyprland plugin first if you want the overview to follow your fingers.
 
 | In the overview | |
 |---|---|

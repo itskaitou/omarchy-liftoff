@@ -1,8 +1,9 @@
 #!/bin/bash
-# Try Liftoff on this desktop without touching any Hyprland config.
+# Try Liftoff on this desktop without editing any Hyprland config of yours.
 #   tools/try.sh on    three fingers up opens the overview
 #   tools/try.sh off   puts everything back
-# A Hyprland config reload also gives the swipe back to Omarchy.
+# The swipe is set in a file of its own among Omarchy's toggles, which every
+# config reload reads again. After a new login it opens without following.
 set -euo pipefail
 
 id=itskaitou.liftoff
@@ -11,8 +12,7 @@ target="$HOME/.config/omarchy/plugins/$id"
 lib="${XDG_DATA_HOME:-$HOME/.local/share}/liftoff/liftoff.so"
 mark=.liftoff-try
 
-lua() { hyprctl eval "$1"; }
-unset_up='pcall(hl.gesture, { fingers = 3, direction = "up", action = "unset" })'
+toggle="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/toggles/hypr/liftoff.lua"
 
 unload() { if hyprctl plugin list | grep -q "^Plugin liftoff "; then hyprctl plugin unload "$lib" >/dev/null; fi; }
 clear_copy() {
@@ -36,27 +36,26 @@ on)
   omarchy-shell shell rescanPlugins >/dev/null
   sleep 1
   omarchy plugin enable "$id"
-  # The overview starts out looking like the desktop, so a fade would only
-  # hide the first part of the motion.
-  lua 'hl.layer_rule({ match = { namespace = "^liftoff$" }, no_anim = true, animation = "none" })' >/dev/null
 
   unload
-  follow=no
   if [[ -f $repo/build/liftoff.so ]]; then
     install -m755 "$repo/build/liftoff.so" "$lib" # a fresh file, never one in use
     loaded=$(hyprctl plugin load "$lib") || true
-    if [[ $loaded == ok && $(lua "$unset_up; assert(hl.plugin.liftoff.bind(3))") == ok ]]; then follow=yes
-    else echo "Finger tracking is not available: $loaded"; unload; fi
+    [[ $loaded == ok ]] || echo "Finger tracking is not available: $loaded"
   fi
-  if [[ $follow == no ]]; then
-    lua "$unset_up; hl.gesture({ fingers = 3, direction = \"up\", action = function() hl.dispatch(hl.dsp.global(\"liftoff:toggle\")) end })"
-  fi
+  mkdir -p "$(dirname "$toggle")"
+  cp "$repo/tools/liftoff.lua" "$toggle"
+  hyprctl reload >/dev/null
+  sleep 0.5
+  # Binding again works only while no other gesture has this swipe.
+  if [[ $(hyprctl eval 'assert(hl.plugin.liftoff.bind(3))') == ok ]]; then follow=yes; else follow=no; fi
   echo "Ready. Swipe up with three fingers. Follows your fingers: $follow"
   ;;
 off)
   omarchy-shell shell hide "$id" >/dev/null || true
+  rm -f "$toggle"
   unload
-  lua "$unset_up; hl.gesture({ fingers = 3, direction = \"up\", action = \"special\", workspace_name = \"qconsole\" })"
+  hyprctl reload >/dev/null
   omarchy plugin disable "$id" || true
   clear_copy
   omarchy-shell shell rescanPlugins >/dev/null
