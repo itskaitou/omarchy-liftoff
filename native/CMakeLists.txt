@@ -17,3 +17,8 @@ target_include_directories(liftoff SYSTEM PRIVATE ${deps_INCLUDE_DIRS})
 enable_testing()
 add_executable(swipe-test tests/swipe.cpp)
 add_test(NAME swipe COMMAND swipe-test)
+
+# Only for a throwaway Hyprland; never installed.
+add_library(probe SHARED EXCLUDE_FROM_ALL tests/probe.cpp)
+set_target_properties(probe PROPERTIES PREFIX "")
+target_include_directories(probe SYSTEM PRIVATE ${deps_INCLUDE_DIRS})
