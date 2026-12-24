@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,nest,insert,grid")
+const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -116,4 +116,18 @@ test("nest: the side of the tile you are nearest to", () => {
   assert.deepEqual({ ...L.nest([a], 900, 260, true) }, { onto: "a", side: "r", x: 512, y: 10, w: 500, h: 500 })
   assert.deepEqual({ ...L.nest([a], 512, 480, true) }, { onto: "a", side: "d", x: 12, y: 260, w: 1000, h: 250 })
   assert.equal(L.nest([], 5, 5, true), null)
+})
+test("without: what it was split from gets the room", () => {
+  const T = (id, x, y, w, h) => ({ id, x, y, w, h }), go = (l, id) => Object.fromEntries(Object.entries(L.without(l, id)).map(([k, r]) => [k, [r.x, r.y, r.w, r.h].map(Math.round)]))
+  assert.deepEqual(go([T("a", 0, 0, 495, 600), T("b", 505, 0, 495, 600)], "a"), { b: [0, 0, 1000, 600] })
+  const three = [T("a", 0, 0, 495, 600), T("b", 505, 0, 495, 295), T("c", 505, 305, 495, 295)]
+  assert.deepEqual(go(three, "a"), { b: [0, 0, 1000, 295], c: [0, 305, 1000, 295] })
+  assert.deepEqual(go(three, "b"), { a: [0, 0, 495, 600], c: [505, 0, 495, 600] })
+  const row = [T("a", 0, 0, 500, 300), T("b", 500, 0, 250, 300), T("c", 750, 0, 250, 300)]
+  assert.deepEqual(go(row, "c"), { a: [0, 0, 500, 300], b: [500, 0, 500, 300] }); assert.deepEqual(go(row, "a"), { b: [0, 0, 500, 300], c: [500, 0, 500, 300] })
+  const four = [T("a", 0, 0, 500, 300), T("b", 500, 0, 500, 300), T("c", 0, 300, 500, 300), T("d", 500, 300, 500, 300)]
+  assert.deepEqual(go(four, "a"), { b: [500, 0, 500, 300], c: [0, 0, 500, 600], d: [500, 300, 500, 300] })
+  assert.deepEqual(go([T("a", 0, 0, 500, 300)], "a"), {})
+  const s = L.nest([three[1], three[2]], 980, 150, true, null, L.without(three, "a")); assert.deepEqual([s.onto, s.side, ...[s.x, s.y, s.w, s.h].map(Math.round)], ["b", "r", 500, 0, 500, 295])
+  assert.equal(L.nest([T("b", 0, 0, 200, 600)], 190, 300, false, null, { b: T("b", 0, 0, 1000, 600) }).side, "r", "the long side is that of then")
 })

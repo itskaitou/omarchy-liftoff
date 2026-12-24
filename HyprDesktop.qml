@@ -165,7 +165,12 @@ Item {
     if (!t || !(n > 0)) return
     if (!spot || !target(spot.onto)) { Hyprland.dispatch(move); return }
     Hyprland.dispatch("function() hl.dispatch(" + move + ") local p = hl.plugin and hl.plugin.liftoff "
-      + "if p and p.place then p.place(\"" + plain(id) + "\", \"" + plain(spot.onto) + "\", \"" + spot.side + "\") end end")
+      // Otherwise the tile is looked for by what is on the screen there, and
+      // that can still be the window itself.
+      + "local key = \"dwindle.use_active_for_splits\" local off = hl.get_config(key) == false "
+      + "if off then hl.config({ dwindle = { use_active_for_splits = true } }) end "
+      + "if p and p.place then pcall(p.place, \"" + plain(id) + "\", \"" + plain(spot.onto) + "\", \"" + spot.side + "\") end "
+      + "if off then hl.config({ dwindle = { use_active_for_splits = false } }) end end")
   }
   // Which halves of a tile a window can be given: "any", only those across its
   // "long" side, or none, without the native plugin or in another layout.
@@ -263,7 +268,7 @@ Item {
       if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffmove") { root.moveKey(Number(event.data) || 0); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
-      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
+      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|liftoffplaced|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }
   Timer { id: rest; interval: 500; onTriggered: { root.sweep(); root.rested() } }

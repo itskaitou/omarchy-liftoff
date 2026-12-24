@@ -193,6 +193,7 @@ static int luaPlace(lua_State* L) {
     // Where the other is once it has the room back, so that it is the one split.
     space->move(target, other->position().middle());
     (void)space->layoutMsg("preselect none"); // not left for the next window, if this one could not be tiled
+    post("liftoffplaced"); // Hyprland has no event for this
 
     lua_pop(L, 1);
     lua_pushboolean(L, true);

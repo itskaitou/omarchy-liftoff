@@ -115,7 +115,8 @@ Item {
     if (dropped) {
       var w = null
       for (var i = 0; i < s.wins.length; i++) if (s.wins[i].id === dropped.id) w = s.wins[i]
-      if (w && w.ws !== dropped.ws) return // the move has not come through yet
+      var o = dropped.was
+      if (w && (w.ws !== dropped.ws || (o && w.x === o.x && w.y === o.y && w.w === o.w && w.h === o.h))) return // the move has not come through yet
       if (w) from["w" + w.id] = dropped.at
       dropped = null
       dropGiveUp.stop()
@@ -1013,12 +1014,20 @@ Item {
     var low = under(h), x = h.x - h.gx * h.nw * h.k, y = Math.max(low, h.y - h.gy * h.nh * h.k)
     return { x: x + (h.x - h.nw * h.k / 2 - x) * h.dock, y: y + (low - y) * h.dock }
   }
-  // Over another workspace's tiles: which one makes room, and on which side.
+  // Over other tiles, there or on its own workspace: which one makes room, and on
+  // which side. Over the place it came from, none does.
   function spotFor(h, x, y) {
-    var w = h.id && h.over > 0 && h.over !== h.from ? win(h.id) : null, any = w && !w.floating ? desktop.halves(h.over) : ""
+    var w = h.id && h.over > 0 ? win(h.id) : null, any = w && !w.floating ? desktop.halves(h.over) : ""
     if (!any || on(h.over).some(function(t) { return t.full })) return null
-    var d = raw["p" + h.over], tiles = on(h.over).filter(function(t) { return !t.floating })
-    return Layout.nest(tiles, (x - d.x) / d.k, (y - d.y) / d.k, any === "any", h.spot)
+    var d = raw["p" + h.over], tiles = on(h.over).filter(function(t) { return !t.floating }), after = null
+    x = (x - d.x) / d.k; y = (y - d.y) / d.k
+    if (h.over === h.from) {
+      if (inside(w, x, y)) return null
+      if (h.left !== snap) { h.left = snap; h.after = Layout.without(tiles, h.id) }
+      after = h.after
+      tiles = tiles.filter(function(t) { return t.id !== h.id })
+    }
+    return Layout.nest(tiles, x, y, any === "any", h.spot, after)
   }
   function retarget(h, x, y) {
     h.rail = railAt(x, y)
@@ -1079,7 +1088,9 @@ Item {
     var at = resting(h), to = h.over
     if (h.rail && !to) { insert(h, null, at, h.rail); return }
     if (to === -1 && gap) { insert(h, gap, at); return }
-    if (to > 0 && to !== h.from) {
+    // Beside one on its own workspace, unless that is where it is already.
+    var s = h.spot, w = win(h.id), same = s && w && Math.max(Math.abs(s.x - w.x), Math.abs(s.y - w.y), Math.abs(s.w - w.w), Math.abs(s.h - w.h)) < 24
+    if (to > 0 && (to !== h.from || (s && !same))) {
       put(h.id, to, at, h.spot)
       return
     }
@@ -1089,8 +1100,9 @@ Item {
   }
   // Hold it where it was let go until Hyprland says where it landed.
   function put(id, to, at, spot) {
-    sent[to] = true
-    dropped = { id: id, ws: to, at: at }
+    var w = win(id)
+    if (!w || w.ws !== to) sent[to] = true
+    dropped = { id: id, ws: to, at: at, was: w && w.ws === to ? w : null }
     dropGiveUp.restart()
     desktop.moveWindow(id, to, spot || null)
     desktop.refresh()
@@ -1376,7 +1388,7 @@ Item {
         }
         Rectangle {
           // where a dragged window would go
-          readonly property int over: root.held && root.held.moved && root.held.over > 0 && root.held.over !== root.held.from ? root.held.over : 0
+          readonly property int over: root.held && root.held.moved && root.held.over > 0 && (root.held.over !== root.held.from || root.held.spot) ? root.held.over : 0
           readonly property var b: root.box("p" + over)
           z: 311
           visible: over > 0
