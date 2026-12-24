@@ -1,8 +1,14 @@
-# Liftoff
+<p align="center">
+  <img src="assets/hero.webp" alt="Liftoff: every window on every workspace, one swipe away">
+</p>
 
-Every workspace at a glance: a live window overview for [Omarchy](https://omarchy.org), drawn in your own theme and font.
+A live window overview for [Omarchy](https://omarchy.org). Swipe up with three fingers and your desktop lifts away under them, to show every window on every workspace. Click one and you are there.
 
-Swipe up with three fingers. The overview follows your fingers, shows every window on every workspace live, and takes you to the one you click.
+It is drawn in your own theme, font and wallpaper, and works with the keyboard too.
+
+<p align="center">
+  <img src="assets/demo.webp" alt="Swiping up, clicking a window, searching by typing, dragging a window to a new workspace, and the strip and spread views">
+</p>
 
 ## Install
 
@@ -24,7 +30,14 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 | `1` to `9` | go to that workspace |
 | Swipe down, Esc | go back |
 
-**Preferences**, bottom right: grid, strip or spread; follow the fingers or snap; how far the fingers travel; window names.
+## Make it yours
+
+**Preferences**, bottom right, has three views, following your fingers or snapping open, how far your fingers travel, and window names on or off.
+
+| Grid | Strip | Spread |
+|---|---|---|
+| ![Grid](assets/grid.webp) | ![Strip](assets/strip.webp) | ![Spread](assets/spread.webp) |
+| Every workspace, side by side | This workspace large, the rest above | Every window on its own |
 
 To open it with a key instead, bind `hl.dsp.global("liftoff:toggle")`.
 
@@ -52,4 +65,4 @@ node --test tests/lib.test.mjs
 cmake -S native -B build && cmake --build build && ctest --test-dir build
 ```
 
-MIT licensed.
+MIT licensed. The pictures show Omarchy's own Tokyo Night theme and wallpapers.
