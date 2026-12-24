@@ -15,6 +15,7 @@ Item {
   signal changed()
   signal swipe(string kind, real a, real b)
   signal toggled()
+  signal clear()  // Super + W while the overview is up
   signal rested() // something about the windows changed a moment ago
 
   // Something fullscreen gets the screen to itself while the overview is closed.
@@ -117,7 +118,17 @@ Item {
     if (t && n > 0) Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })")
   }
 
-  // Lets the native plugin claim swipes while the overview is up. It forgets
+  // Asks every window there to close, the tabs hidden in a group too. One with
+  // something unsaved may ask first, and stay.
+  function clearWorkspace(n) {
+    var all = Hyprland.toplevels.values.slice()
+    for (var i = 0; i < all.length; i++) {
+      var t = all[i].workspace && all[i].workspace.id === n ? target(String(all[i].address)) : ""
+      if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })")
+    }
+  }
+
+  // Lets the native plugin claim swipes and Super + W while the overview is up. It forgets
   // after five seconds, so this is repeated for as long as that is true.
   function setOpen(open) {
     Hyprland.dispatch("function() local p = hl.plugin and hl.plugin.liftoff; if p then p.set_open(" + (open === true) + ") end end")
@@ -132,6 +143,7 @@ Item {
         root.swipe(p[0], Number(p[1]) || 0, Number(p[2]) || 0)
         return
       }
+      if (name === "liftoffclear") { root.clear(); return }
       if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }

@@ -131,6 +131,7 @@ Item {
     function onChanged() { root.follow() }
     function onToggled() { root.toggle() }
     function onRested() { root.prepare() }
+    function onClear() { root.clear() }
     function onSwipe(kind, a, b) {
       if (kind === "begin") root.swipeBegin()
       else if (kind === "update") root.swipeMove(a, b)
@@ -278,6 +279,7 @@ Item {
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; off = {}; ringOff = null
+    superDown = false; clearing = 0
     names()
     sel = favourite(cur)
     revealed = false
@@ -497,6 +499,7 @@ Item {
   function key(event) {
     var k = event.key, text = event.text
     event.accepted = true
+    if (k === Qt.Key_Meta || k === Qt.Key_Super_L || k === Qt.Key_Super_R) { superDown = true; return }
     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) { event.accepted = false; return }
     if (k === Qt.Key_Escape) {
       if (prefsOpen) prefsOpen = false
@@ -540,6 +543,23 @@ Item {
     return 0
   }
   function atPlus(x, y) { return disp.plus && disp.plus.o > 0.5 && inside(box("plus"), x, y) }
+
+  // Super + W closes everything on the workspace under the pointer. While Super
+  // is down that workspace is marked, so it is plain what would go.
+  property bool superDown: false
+  property int clearing: 0
+  readonly property int aimed: superDown && target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse ? workspaceAt(pointer.mouseX, pointer.mouseY) : 0
+  function clear() {
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || prefsOpen || !pointer.containsMouse) return
+    var ws = workspaceAt(pointer.mouseX, pointer.mouseY)
+    if (!ws || !on(ws).length) return
+    clearing = ws
+    clearGiveUp.restart()
+    desktop.clearWorkspace(ws)
+    desktop.refresh()
+  }
+  // Whatever is still there by then wants an answer first: show it again.
+  Timer { id: clearGiveUp; interval: 1500; onTriggered: root.clearing = 0 }
 
   property var dropped: null
   Timer { id: dropGiveUp; interval: 400; onTriggered: { root.dropped = null; root.follow(); root.compose() } }
@@ -673,6 +693,7 @@ Item {
       opacity: root.revealed ? 1 : 0.0015
       focus: true
       Keys.onPressed: function(event) { root.key(event) }
+      Keys.onReleased: function(event) { if (event.key === Qt.Key_Meta || event.key === Qt.Key_Super_L || event.key === Qt.Key_Super_R) root.superDown = false }
 
       Item {
         // Everything inside is placed in screen coordinates.
@@ -769,7 +790,7 @@ Item {
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
             pressed: root.pressed === modelData
             live: root.shown && root.revealed
-            dimmed: root.query !== "" && w !== null && !root.hit(w)
+            dimmed: w !== null && (w.ws === root.clearing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
             // overview opens that hands over to the selection.
@@ -792,8 +813,8 @@ Item {
           border.color: Commons.Color.foreground
         }
         Rectangle {
-          // where a dragged window would go
-          readonly property int over: root.held && root.held.moved && root.held.over > 0 && root.held.over !== root.held.from ? root.held.over : 0
+          // where a dragged window would go, or what Super + W would clear
+          readonly property int over: root.held && root.held.moved && root.held.over > 0 && root.held.over !== root.held.from ? root.held.over : root.aimed > 0 && root.on(root.aimed).length ? root.aimed : 0
           readonly property var b: root.box("p" + over)
           z: 311
           visible: over > 0
@@ -806,7 +827,7 @@ Item {
           id: ringBox
           z: 320
           visible: opacity > 0
-          opacity: root.ring && root.sel !== "" && root.target === 1 && root.p > 0.5 && !(root.held && root.held.moved) ? 1 : 0
+          opacity: root.ring && root.sel !== "" && root.target === 1 && root.p > 0.5 && root.aimed === 0 && !(root.held && root.held.moved) ? 1 : 0
           Behavior on opacity { NumberAnimation { duration: Style.duration(100) } }
           color: "transparent"
           border.width: 3

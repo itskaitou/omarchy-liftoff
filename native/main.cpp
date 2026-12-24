@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cmath>
 #include <stdexcept>
+#include <algorithm>
+#include <optional>
 
 extern "C" {
 #include <lauxlib.h>
@@ -12,6 +14,8 @@ extern "C" {
 
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/ipc/s2/S2.hpp>
+#include <hyprland/src/keybinds/Manager.hpp>
+#include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 
@@ -20,7 +24,8 @@ extern "C" {
 static HANDLE              g_handle = nullptr;
 static CSwipe              g_swipe;
 static uint32_t            g_boundFingers = 0; // 0 while no gesture of ours is registered
-static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd;
+static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey;
+static std::optional<uint32_t> g_heldKey; // a key press we kept, so its release is ours too
 
 static uint64_t now() {
     using namespace std::chrono;
@@ -61,6 +66,25 @@ class CLiftoffGesture : public ITrackpadGesture {
   private:
     bool m_first = false;
 };
+
+// Is this whatever key closes a window here? Super + W, unless it was changed.
+static bool closesWindow(uint32_t keycode) {
+    const auto keyboard = g_pSeatManager ? g_pSeatManager->m_keyboard.lock() : nullptr;
+    const auto state    = keyboard ? (keyboard->m_xkbSymState ? keyboard->m_xkbSymState : keyboard->m_xkbState) : nullptr;
+    if (!state || !Keybinds::mgr())
+        return false;
+
+    const auto code = keycode + 8; // evdev to xkb
+    const auto sym  = xkb_keysym_to_lower(xkb_state_key_get_one_sym(state, code));
+    const auto mods = keyboard->getModifiers() & ~(Input::HL_MODIFIER_CAPS | Input::HL_MODIFIER_MOD2);
+    return std::ranges::any_of(Keybinds::mgr()->registry().binds(), [&](const auto& bind) {
+        if (!bind || !bind->enabled() || bind->modifierMask() != mods || bind->metadata().handler != "HL.Dispatcher(close)")
+            return false;
+        return std::ranges::any_of(bind->keys(), [&](const auto& key) {
+            return !key.isMod() && ((key.keysym() && xkb_keysym_to_lower(*key.keysym()) == sym) || (key.keycode() && *key.keycode() == code));
+        });
+    });
+}
 
 static void unbind() {
     if (g_boundFingers && g_pTrackpadGestures)
@@ -132,6 +156,22 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             send(std::move(*r.message));
     });
 
+    // It would close the window the overview was opened from, unseen. While the
+    // overview is up it is about the workspace under the pointer instead.
+    g_onKey = Event::bus()->m_events.input.keyboard.key.listen([](const IKeyboard::SKeyEvent& e, Event::SCallbackInfo& info) {
+        if (e.state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+            if (g_heldKey != e.keycode)
+                return;
+            g_heldKey.reset();
+            info.cancelled = true;
+        } else if (e.state == WL_KEYBOARD_KEY_STATE_PRESSED && g_swipe.isOpen(now()) && closesWindow(e.keycode)) {
+            g_heldKey      = e.keycode;
+            info.cancelled = true;
+            if (const auto& sock = IPC::Socket2::sock())
+                sock->postEvent({.event = "liftoffclear", .data = ""});
+        }
+    });
+
     return {.name = "liftoff", .description = "Lets the Liftoff overview follow your fingers", .author = "itskaitou", .version = "0.1.0"};
 }
 
@@ -139,6 +179,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_onBegin.reset();
     g_onUpdate.reset();
     g_onEnd.reset();
+    g_onKey.reset();
     // Its code goes away with this library, so it cannot stay registered.
     unbind();
 }
