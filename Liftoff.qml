@@ -279,7 +279,7 @@ Item {
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; off = {}; ringOff = null
-    superDown = false; clearing = 0
+    superDown = false; clearing = 0; spent = null
     names()
     sel = favourite(cur)
     revealed = false
@@ -548,18 +548,26 @@ Item {
   // is down that workspace is marked, so it is plain what would go.
   property bool superDown: false
   property int clearing: 0
-  readonly property int aimed: superDown && target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse ? workspaceAt(pointer.mouseX, pointer.mouseY) : 0
+  // The next workspace slides under the pointer when one goes. It is not a
+  // choice until the pointer moves, so pressing twice never clears two.
+  property var spent: null
+  readonly property int under: {
+    if (target !== 1 || p < 0.6 || held || prefsOpen || !pointer.containsMouse) return 0
+    var x = pointer.mouseX, y = pointer.mouseY
+    return spent && Math.hypot(x - spent.x, y - spent.y) < 8 ? 0 : workspaceAt(x, y)
+  }
+  readonly property int aimed: superDown ? under : 0
   function clear() {
-    if (target !== 1 || p < 0.6 || swiping || held || dropped || prefsOpen || !pointer.containsMouse) return
-    var ws = workspaceAt(pointer.mouseX, pointer.mouseY)
-    if (!ws || !on(ws).length) return
+    var ws = under
+    if (!ws || swiping || dropped || !on(ws).length) return
     clearing = ws
+    spent = { x: pointer.mouseX, y: pointer.mouseY }
     clearGiveUp.restart()
     desktop.clearWorkspace(ws)
     desktop.refresh()
   }
   // Whatever is still there by then wants an answer first: show it again.
-  Timer { id: clearGiveUp; interval: 1500; onTriggered: root.clearing = 0 }
+  Timer { id: clearGiveUp; interval: 1500; onTriggered: { if (root.on(root.clearing).length) root.spent = null; root.clearing = 0 } }
 
   property var dropped: null
   Timer { id: dropGiveUp; interval: 400; onTriggered: { root.dropped = null; root.follow(); root.compose() } }
