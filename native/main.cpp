@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 #include <algorithm>
 #include <optional>
@@ -12,10 +13,16 @@ extern "C" {
 #include <lua.h>
 }
 
+#include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
+#include <hyprland/src/desktop/state/WindowState.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprland/src/keybinds/Manager.hpp>
+#include <hyprland/src/layout/space/Space.hpp>
+#include <hyprland/src/layout/target/Target.hpp>
+#include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
@@ -144,7 +151,52 @@ static int luaBind(lua_State* L) {
 static int luaSetOpen(lua_State* L) {
     g_area = CBox{luaL_optnumber(L, 2, 0), luaL_optnumber(L, 3, 0), luaL_optnumber(L, 4, 0), luaL_optnumber(L, 5, 0)};
     g_swipe.setOpen(lua_toboolean(L, 1), now());
+    // Says that place() is there, and whether a split may go either way whatever
+    // the shape of the tile. Without preserve_split Hyprland picks that itself.
+    if (lua_toboolean(L, 1)) {
+        static auto PRESERVE = CConfigValue<Config::INTEGER>("dwindle:preserve_split");
+        static auto SMART    = CConfigValue<Config::INTEGER>("dwindle:smart_split");
+        post("liftoffplaces", *PRESERVE || *SMART ? "any" : "long");
+    }
     return 0;
+}
+
+static PHLWINDOW windowAt(const char* address) {
+    const auto wanted = std::strtoull(address, nullptr, 16);
+    for (const auto& w : Desktop::windowState()->windows()) {
+        if (reinterpret_cast<uintptr_t>(w.get()) == wanted)
+            return Desktop::View::validMapped(w) ? w : nullptr;
+    }
+    return nullptr;
+}
+
+// hl.plugin.liftoff.place(window, onto, side) -> whether it did. Both are tiled on
+// one workspace already; the first gives up its tile and takes the l, r, u or d
+// half of the other's. Dwindle only: other layouts have no such halves.
+static int luaPlace(lua_State* L) {
+    const auto        window = windowAt(luaL_checkstring(L, 1)), onto = windowAt(luaL_checkstring(L, 2));
+    const std::string side   = luaL_checkstring(L, 3);
+    lua_pushboolean(L, false);
+    if (!window || !onto || (side != "l" && side != "r" && side != "u" && side != "d"))
+        return 1;
+
+    const auto target = window->layoutTarget(), other = onto->layoutTarget();
+    if (!target || !other || target == other || target->floating() || other->floating())
+        return 1;
+    const auto space = target->space();
+    if (!space || space != other->space() || !space->workspace() || Fullscreen::controller()->hasFullscreen(space->workspace(), std::nullopt))
+        return 1;
+    if (!space->layoutMsg("preselect " + side))
+        return 1;
+
+    space->remove(target);
+    // Where the other is once it has the room back, so that it is the one split.
+    space->move(target, other->position().middle());
+    (void)space->layoutMsg("preselect none"); // not left for the next window, if this one could not be tiled
+
+    lua_pop(L, 1);
+    lua_pushboolean(L, true);
+    return 1;
 }
 
 // hl.plugin.liftoff.no_focus(), for a workspace with nothing on it. Hyprland gives
@@ -170,7 +222,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         throw std::runtime_error("[liftoff] built for a different Hyprland, rebuild it");
 
     if (!HyprlandAPI::addLuaFunction(handle, "liftoff", "bind", luaBind) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "set_open", luaSetOpen) ||
-        !HyprlandAPI::addLuaFunction(handle, "liftoff", "no_focus", luaNoFocus))
+        !HyprlandAPI::addLuaFunction(handle, "liftoff", "no_focus", luaNoFocus) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "place", luaPlace))
         throw std::runtime_error("[liftoff] could not register its Lua functions");
 
     auto& swipe = Event::bus()->m_events.gesture.swipe;

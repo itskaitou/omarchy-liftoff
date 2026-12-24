@@ -118,7 +118,7 @@ Item {
       wins.push({
         id: String(t.address), ws: ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
         x: o.at[0] - m.x - area.x, y: o.at[1] - m.y - area.y, w: o.size[0], h: o.size[1],
-        floating: o.floating === true, order: o.focusHistoryID === undefined ? 999 : o.focusHistoryID
+        floating: o.floating === true, full: o.fullscreen > 0, order: o.focusHistoryID === undefined ? 999 : o.focusHistoryID
       })
     }
     ids.sort(function(a, b) { return a - b })
@@ -159,9 +159,20 @@ Item {
   function focusWorkspace(n) {
     if (n > 0) still(["hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })"])
   }
-  function moveWindow(id, n) {
-    var t = target(id)
-    if (t && n > 0) Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })")
+  // Beside a certain tile there, if spot says which and on what side of it.
+  function moveWindow(id, n, spot) {
+    var t = target(id), move = "hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })"
+    if (!t || !(n > 0)) return
+    if (!spot || !target(spot.onto)) { Hyprland.dispatch(move); return }
+    Hyprland.dispatch("function() hl.dispatch(" + move + ") local p = hl.plugin and hl.plugin.liftoff "
+      + "if p and p.place then p.place(\"" + plain(id) + "\", \"" + plain(spot.onto) + "\", \"" + spot.side + "\") end end")
+  }
+  // Which halves of a tile a window can be given: "any", only those across its
+  // "long" side, or none, without the native plugin or in another layout.
+  property string places: ""
+  function halves(n) {
+    var w = Hyprland.workspaces.values.filter(function(w) { return w.id === n })[0], o = w && w.lastIpcObject
+    return o && o.tiledLayout && o.tiledLayout !== "dwindle" ? "" : places
   }
 
   // Two workspaces trade numbers, so everything on them stays just as it was
@@ -248,6 +259,7 @@ Item {
       }
       if (name === "workspacev2") root.went(parseInt(event.data) || 0)
       if (name === "activewindowv2") root.focused(String(event.data).replace(/^0x/, ""))
+      if (name === "liftoffplaces") { root.places = String(event.data); return }
       if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffmove") { root.moveKey(Number(event.data) || 0); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }

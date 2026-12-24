@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,insert,grid")
+const L = load("Layout.js", "compute,names,nearest,nest,insert,grid")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -104,4 +104,16 @@ test("grid: the first six are all in sight, and stay put as more come", () => {
 })
 test("ten workspaces leave no room for a +", () => {
   for (const view of ["grid", "strip"]) assert.equal(L.compute({ view, p: 1, cur: 1, look: 1, area, ids: [...Array(10)].map((_, i) => i + 1), wins: [] }).plus.o, 0)
+})
+test("nest: the side of the tile you are nearest to", () => {
+  const a = { id: "a", x: 12, y: 10, w: 1000, h: 500 }, b = { id: "b", x: 1026, y: 10, w: 500, h: 900 }
+  const at = (x, y, any = true, was) => { const s = L.nest([a, b], x, y, any, was); return s && s.onto + s.side }
+  assert.equal(at(100, 260), "al"); assert.equal(at(900, 260), "ar"); assert.equal(at(512, 40), "au"); assert.equal(at(512, 480), "ad")
+  assert.equal(at(1040, 460), "bl"); assert.equal(at(1276, 880), "bd")
+  assert.equal(at(-50, 260), "al", "outside: the nearest"); assert.equal(at(1500, 1000).slice(0, 1), "b")
+  assert.equal(at(500, 20, false), "al", "wide: only left and right"); assert.equal(at(1030, 800, false), "bd", "tall: only up and down")
+  assert.equal(at(502, 262), "al"); assert.equal(at(502, 262, true, { onto: "a", side: "d" }), "ad", "holds on in the middle"); assert.equal(at(100, 260, true, { onto: "a", side: "r" }), "al")
+  assert.deepEqual({ ...L.nest([a], 900, 260, true) }, { onto: "a", side: "r", x: 512, y: 10, w: 500, h: 500 })
+  assert.deepEqual({ ...L.nest([a], 512, 480, true) }, { onto: "a", side: "d", x: 12, y: 260, w: 1000, h: 250 })
+  assert.equal(L.nest([], 5, 5, true), null)
 })

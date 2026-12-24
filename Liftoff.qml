@@ -959,7 +959,7 @@ Item {
     held = {
       id: w ? w.id : "", ws: ws, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
       gx: (x - d.x) / (d.nw * d.k), gy: (y - d.y) / (d.nh * d.k),
-      k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
+      k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, spot: null, snug: Infinity, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
     }
     pressed = held.id
   }
@@ -1013,12 +1013,20 @@ Item {
     var low = under(h), x = h.x - h.gx * h.nw * h.k, y = Math.max(low, h.y - h.gy * h.nh * h.k)
     return { x: x + (h.x - h.nw * h.k / 2 - x) * h.dock, y: y + (low - y) * h.dock }
   }
+  // Over another workspace's tiles: which one makes room, and on which side.
+  function spotFor(h, x, y) {
+    var w = h.id && h.over > 0 && h.over !== h.from ? win(h.id) : null, any = w && !w.floating ? desktop.halves(h.over) : ""
+    if (!any || on(h.over).some(function(t) { return t.full })) return null
+    var d = raw["p" + h.over], tiles = on(h.over).filter(function(t) { return !t.floating })
+    return Layout.nest(tiles, (x - d.x) / d.k, (y - d.y) / d.k, any === "any", h.spot)
+  }
   function retarget(h, x, y) {
     h.rail = railAt(x, y)
+    if (h.rail) h.spot = null
     if (h.rail) {
       openGap(null)
       h.over = ids.indexOf(h.rail) === -1 ? 0 : h.rail
-      h.want = least(h)
+      h.want = Math.min(least(h), h.snug)
       held = h
       heldChanged()
       return
@@ -1028,6 +1036,11 @@ Item {
     h.over = aim.over
     var small = raw["p" + (h.over > 0 ? h.over : h.from)].k
     h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * (h.ws ? 1.04 : 1.35) : small * 1.04
+    h.spot = spotFor(h, x, y)
+    // Small enough to leave the half it would take in sight, and no larger again
+    // on the way elsewhere, or it would swell and shrink with all it passes.
+    if (h.spot) { var t = win(h.spot.onto); h.snug = raw["p" + h.over].k * 0.35 * Math.min(t.w / h.nw, t.h / h.nh) }
+    else if (h.over === h.from) h.snug = Infinity
     openGap(aim.gap || null)
     // Small enough to sit in the slot, so you see where it is going.
     if (gap && gap.at < ids.length && inside({ x: raw.slot.x - 40, y: raw.slot.y - headH, w: raw.slot.nw + 80, h: raw.slot.nh + headH }, x, y)) h.want = Math.min(small, raw.slot.nw * 0.74 / h.nw, raw.slot.nh * 0.62 / h.nh)
@@ -1035,6 +1048,7 @@ Item {
     var end = rail.y + rail.h + 10, zone = Math.min(120, (h.sy - end) * 0.8)
     if (zone > 8) h.want = Math.min(h.want, least(h) + Math.max(0, small * 1.04 - least(h)) * Math.max(0, Math.min(1, (y - end) / zone)))
     if (h.gy > 0) h.want = Math.min(h.want, Math.max(least(h), (y - under(h)) / (h.gy * h.nh)))
+    h.want = Math.min(h.want, h.snug)
     held = h
     heldChanged()
   }
@@ -1066,7 +1080,7 @@ Item {
     if (h.rail && !to) { insert(h, null, at, h.rail); return }
     if (to === -1 && gap) { insert(h, gap, at); return }
     if (to > 0 && to !== h.from) {
-      put(h.id, to, at)
+      put(h.id, to, at, h.spot)
       return
     }
     var f = {}
@@ -1074,11 +1088,11 @@ Item {
     rebase(function() { gap = null }, f)
   }
   // Hold it where it was let go until Hyprland says where it landed.
-  function put(id, to, at) {
+  function put(id, to, at, spot) {
     sent[to] = true
     dropped = { id: id, ws: to, at: at }
     dropGiveUp.restart()
-    desktop.moveWindow(id, to)
+    desktop.moveWindow(id, to, spot || null)
     desktop.refresh()
     compose()
   }
@@ -1367,9 +1381,40 @@ Item {
           z: 311
           visible: over > 0
           x: b.x - 3; y: b.y - 3; width: b.w + 6; height: b.h + 6
-          color: Qt.alpha(Commons.Color.accent, 0.12)
+          color: Qt.alpha(Commons.Color.accent, spot ? 0 : 0.12)
           border.width: 3
           border.color: Commons.Color.accent
+          readonly property var spot: over ? root.held.spot || null : null
+          Rectangle {
+            // and the half of a tile it would get there
+            id: half
+            readonly property var to: parent.spot
+            readonly property real k: root.disp["p" + parent.over] ? root.disp["p" + parent.over].k : 0
+            property var was: ({ x: 0, y: 0, w: 0, h: 0 })
+            property bool glides: false
+            property int last: 0
+            onToChanged: {
+              var over = to ? root.held.over : 0
+              if (over !== last) glides = false
+              if (to) was = to
+              glides = to !== null
+              last = over
+            }
+            component Glide: Behavior { enabled: half.glides; NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+            property real ax: was.x
+            property real ay: was.y
+            property real aw: was.w
+            property real ah: was.h
+            Glide on ax {}
+            Glide on ay {}
+            Glide on aw {}
+            Glide on ah {}
+            visible: to !== null
+            x: 3 + ax * k; y: 3 + ay * k; width: aw * k; height: ah * k
+            color: Qt.alpha(Commons.Color.accent, 0.35)
+            border.width: 2
+            border.color: Commons.Color.accent
+          }
         }
         Rectangle {
           id: ringBox
