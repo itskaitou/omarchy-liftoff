@@ -190,12 +190,29 @@ Item {
   }
   // The first drawing of every window is the slowest frame there is. It looks
   // exactly like the desktop, so nothing moves until it is on the screen.
+  // Fingers do not wait, so a swipe then glides from the desktop to where they
+  // have got to: `lag` is what is still missing.
   property int drawn: 0
+  readonly property bool onScreen: drawn >= 2
+  property real lag: 0
+  property real lagVel: 0
   function step(dt) {
     var busy = false, s
-    if (drawn < 3 && revealed && panel.contentRevealed) drawn++
-    if (drawn < 3 && p === 0 && target === 1 && !swiping) return
-    if (!swiping) {
+    if (!onScreen) {
+      if (revealed && panel.contentRevealed) drawn++
+      if (!onScreen && (swiping || target === 1)) return
+      if (swiping) { lag = p - Motion.rubber(pull); lagVel = 0 }
+      mark("moving")
+    }
+    if (swiping) {
+      if (lag !== 0) {
+        s = still ? [0, 0] : Motion.spring(lag, lagVel, 16, dt)
+        lag = s[0]; lagVel = s[1]
+        if (Math.abs(lag) > 0.0005 || Math.abs(lagVel) > 0.005) busy = true
+        else lag = lagVel = 0
+        p = Math.max(0, Motion.rubber(pull) + lag)
+      }
+    } else {
       if (still) { p = target; vel = 0 }
       else {
         s = Motion.spring(p - target, vel, target ? openW : closeW, dt)
@@ -244,15 +261,23 @@ Item {
     names()
     sel = favourite(cur)
     revealed = false
-    drawn = 0
+    drawn = 0; lag = 0; lagVel = 0
+    marks = []; mark("begin")
     shown = true
     desktop.watching = true
     desktop.refresh()
     revealLate.restart()
     compose()
+    tick.start()
     return true
   }
+  // Set `timing` to see in the shell's log where an opening spends its time.
+  readonly property bool timing: false
+  property var marks: []
+  function mark(what) { if (timing) marks.push(what + " " + (marks.length ? Date.now() - marks.t0 : (marks.t0 = Date.now(), 0))) }
+  onRevealedChanged: if (revealed) mark("pictures")
   function hide() {
+    if (timing) console.info("liftoff timing:", marks.join(", "))
     shown = false; revealed = false; revealLate.stop()
     if (desktop) desktop.watching = false
     snap = null; disp = {}; raw = {}; off = {}; held = null; dropped = null; prefsOpen = false
@@ -260,6 +285,7 @@ Item {
   function aim(to, speed) {
     target = to
     vel = Motion.landing(speed === undefined ? vel : speed, to - p, to ? openW : closeW)
+    if (to === 0 && p <= 0 && vel < 0) vel = 0 // already home
     if (desktop) desktop.setOpen(to === 1)
     tick.start()
   }
@@ -315,7 +341,7 @@ Item {
     }
     if (thumbs.count >= l.length && backdrop.status !== Image.Loading) revealed = true
   }
-  Timer { id: revealLate; interval: 150; onTriggered: root.revealed = root.shown }
+  Timer { id: revealLate; interval: 150; onTriggered: { if (!root.revealed) root.mark("gave up waiting, wallpaper " + backdrop.status); root.revealed = root.shown } }
   onOpenedChanged: if (opened) Qt.callLater(function() { scene.forceActiveFocus() })
 
   // ---- the swipe
@@ -337,6 +363,7 @@ Item {
   }
   function grab() {
     pull = Motion.unrubber(p)
+    lag = 0; lagVel = 0
     swiping = true
     coasted = false
     vel = 0
@@ -361,9 +388,11 @@ Item {
     if (!swiping) return
     speed += (up / dt - speed) * 0.45
     pull = Math.max(0, Math.min(1.6, pull + up / travel))
-    p = Motion.rubber(pull)
     vel = speed * 1000 / travel
-    compose()
+    if (onScreen) {
+      p = Math.max(0, Motion.rubber(pull) + lag)
+      compose()
+    }
     if (speed > 1 || speed < -1) flick.restart()
     else flick.stop()
   }
@@ -380,9 +409,12 @@ Item {
   }
   function release() {
     swiping = false
-    var v = Motion.clampSpeed(speed * 1000 / travel)
-    if (Motion.releaseOpens(p, v)) aim(1, p > 1 ? 0 : v)
-    else leave(v)
+    var v = Motion.clampSpeed(speed * 1000 / travel), reached = Motion.rubber(pull), late = !onScreen
+    lag = 0; lagVel = 0
+    mark("release")
+    // Nothing seen yet: open at an even pace instead of rushing to make up for it.
+    if (Motion.releaseOpens(reached, v)) aim(1, p > 1 || late ? 0 : v)
+    else leave(late ? 0 : v)
   }
 
   // ---- selection
@@ -572,10 +604,19 @@ Item {
     shownKeyboardFocus: root.target === 1 ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     readonly property var area: root.snap ? root.snap.area : ({ x: 0, y: 0, w: 1, h: 1 })
-    readonly property size decode: Qt.size(Math.ceil(width * devicePixelRatio), Math.ceil(height * devicePixelRatio))
+    // Of the largest screen, not of this window: it has to stay the same while
+    // unmapped, or the wallpaper would be decoded again at every opening.
+    readonly property size decode: {
+      var w = 1, h = 1
+      Quickshell.screens.forEach(function(s) { w = Math.max(w, Math.ceil(s.width * s.devicePixelRatio)); h = Math.max(h, Math.ceil(s.height * s.devicePixelRatio)) })
+      return Qt.size(w, h)
+    }
     readonly property url wallpaper: Util.fileUrl((Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/current/background") + "?liftoff=" + stamp
     property int stamp: 0
     Connections { target: Commons.Color; function onBackgroundChanged() { panel.stamp++ } }
+    onBackingWindowVisibleChanged: if (backingWindowVisible) root.mark("window")
+    onStrictReadyChanged: if (strictReady) root.mark("screen")
+    onContentRevealedChanged: if (contentRevealed) root.mark("shown")
 
     // The bar stays the real one: never covered, still clickable.
     mask: Region { x: panel.area.x; y: panel.area.y; width: root.target === 1 ? panel.area.w : 0; height: root.target === 1 ? panel.area.h : 0 }
@@ -599,7 +640,7 @@ Item {
         Image {
           id: backdrop
           anchors.fill: parent
-          source: root.shown ? panel.wallpaper : ""
+          source: panel.wallpaper // kept decoded: a large one takes longer than a swipe
           sourceSize: panel.decode
           fillMode: Image.PreserveAspectCrop
           asynchronous: true
