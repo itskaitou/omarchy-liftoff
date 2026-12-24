@@ -19,6 +19,17 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 
 `setup.sh` builds a small Hyprland plugin (it needs `cmake` and a C++ compiler) and gives it the three-finger swipe up. On a stock Omarchy that swipe opens the console, which stays on `Super + backtick`. None of your Hyprland config is edited, and `setup.sh off` gives the swipe back to whatever had it. If the plugin cannot be built, the swipe still opens the overview, in one motion.
 
+### No trackpad?
+
+Open it with a key or a mouse button instead. Put either line, or both, in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + D", "Liftoff", hl.dsp.global("liftoff:toggle"))
+o.bind("SUPER + mouse:274", "Liftoff", hl.dsp.global("liftoff:toggle"))
+```
+
+The first is `Super + D`, the second is `Super` and a middle click. Do the same again to close it. With it open, the mouse wheel moves sideways a column at a time.
+
 ## Use
 
 | In the overview | |
@@ -43,8 +54,6 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 |---|---|---|
 | ![Grid](assets/grid.webp) | ![Strip](assets/strip.webp) | ![Spread](assets/spread.webp) |
 | Every workspace, side by side | This workspace large, the rest above | Every window on its own |
-
-To open it with a key instead, bind `hl.dsp.global("liftoff:toggle")`.
 
 ## Good to know
 
