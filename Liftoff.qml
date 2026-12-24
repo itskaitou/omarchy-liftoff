@@ -1169,6 +1169,8 @@ Item {
   }
 
   // ---- what it looks like
+  property alias paper: paper
+  Wallpaper { id: paper }
   OverlayWindow {
     id: panel
     shown: root.shown || root.standby
@@ -1183,9 +1185,7 @@ Item {
       Quickshell.screens.forEach(function(s) { w = Math.max(w, Math.ceil(s.width * s.devicePixelRatio)); h = Math.max(h, Math.ceil(s.height * s.devicePixelRatio)) })
       return Qt.size(w, h)
     }
-    readonly property url wallpaper: Util.fileUrl((Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/current/background") + "?liftoff=" + stamp
-    property int stamp: 0
-    Connections { target: Commons.Color; function onBackgroundChanged() { panel.stamp++ } }
+    readonly property url wallpaper: paper.source
     onBackingWindowVisibleChanged: if (backingWindowVisible) root.mark("window")
     onStrictReadyChanged: if (strictReady) root.mark("screen")
     onContentRevealedChanged: if (contentRevealed) root.mark("shown")
@@ -1215,6 +1215,7 @@ Item {
         Image {
           id: backdrop
           anchors.fill: parent
+          retainWhileLoading: true
           source: panel.wallpaper // kept decoded: a large one takes longer than a swipe
           sourceSize: panel.decode
           fillMode: Image.PreserveAspectCrop

@@ -34,6 +34,7 @@ Item {
       x: -root.area.x; y: -root.area.y
       width: root.screen.width; height: root.screen.height
       source: root.wallpaper
+      retainWhileLoading: true
       sourceSize: root.decode
       fillMode: Image.PreserveAspectCrop
       asynchronous: true
