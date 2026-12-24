@@ -29,7 +29,7 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 | Two fingers up on a workspace | close everything on it, as does × on its title bar |
 | `Super + W` | close the window you point at |
 | `Super + Shift + 1` to `0` | move the window you point at to that workspace |
-| Two fingers sideways | see the rest, with more workspaces than fit |
+| Two fingers sideways | go along a column at a time, with more workspaces than fit |
 | Type | find a window, Enter goes to it |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |

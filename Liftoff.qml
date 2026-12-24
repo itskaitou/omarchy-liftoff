@@ -78,7 +78,7 @@ Item {
     names: stored.names === "hide" ? "hide" : "show"
   })
   function choose(key, value) {
-    if (key === "view") rebase(function() { stored.view = value; look = cur; pan = middle(cur); panVel = 0 })
+    if (key === "view") rebase(function() { stored.view = value; look = cur; pan = middle(cur); panStop() })
     else stored[key] = value
   }
 
@@ -155,10 +155,14 @@ Item {
   // ---- geometry
   function layout(at, wins) { return Layout.compute({ view: prefs.view, p: at, cur: cur, look: look, area: snap.area, ids: ids, wins: wins, pan: pan }) }
 
-  // ---- the grid, when it is wider than the screen: scrolled sideways: along with two fingers, and on after them
+  // ---- the grid, when it is wider than the screen: scrolled sideways, along with two fingers. Let go, and it goes to the next column
   property real pan: 0
   property real panVel: 0      // px per second
   property real panStamp: 0
+  property bool panHeld: false // fingers are on it
+  property var panGoal: null   // where it is going by itself
+  property real notches: 0     // of a mouse wheel, until there is a whole one
+  function panStop() { panVel = 0; panHeld = false; panGoal = null }
   readonly property bool wide: prefs.view === "grid" && snap !== null
   function gridOf() { return Layout.grid(snap.area, ids.length) }
   function middle(ws) {
@@ -170,21 +174,41 @@ Item {
   function reveal(ws) {
     if (!wide || !ws) return
     var R = gridOf(), x = Layout.spot(R, Math.max(0, ids.indexOf(ws))).c * R.step
-    if (x < pan || x + R.w > pan + R.view) { panVel = 0; rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
+    if (x < pan || x + R.w > pan + R.view) { panStop(); rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
   }
   function scroll(dx, dy, fingers) {
     if (!wide || target !== 1 || swiping || prefsOpen) return
     var R = gridOf(), by = -(Math.abs(dx) >= Math.abs(dy) ? dx : dy), now = Date.now()
     if (!by || !R.max) return
-    if (!fingers) { panVel += by * 4.5; panVel = Math.max(-6000, Math.min(6000, panVel)); panStamp = 0; tick.start(); return }
+    if (!fingers) {
+      // A notch of a wheel is a column. Fine wheels send parts of one.
+      if (now - panStamp > 300 || notches * by < 0) notches = 0
+      panStamp = now; notches += by
+      if (Math.abs(notches) < 120) return
+      var from = panGoal === null ? pan : panGoal
+      panHeld = false; panGoal = Motion.stop(Layout.stops(R), from, Math.sign(notches) * 400, 0); notches %= 120
+      tick.start(); return
+    }
+    // As far as the swipe up takes, one column.
+    var edge = (pan < 0 && by < 0) || (pan > R.max && by > 0)
+    if (!edge) by *= Math.max(1, R.step / travel)
+    panHeld = true; panGoal = null
     var dt = Math.max(6, Math.min(40, now - panStamp)) / 1000
     panVel = now - panStamp > 80 ? by / 0.016 * 0.5 : panVel + (by / dt - panVel) * 0.4
     panStamp = now
     // The ends give a little, and pull back.
-    if ((pan < 0 && by < 0) || (pan > R.max && by > 0)) by *= 0.35
+    if (edge) by *= 0.35
     pan += by
     if (held && held.moved) retarget(held, held.x, held.y)
     compose()
+    tick.start()
+  }
+  function panLetGo(v) {
+    if (!panHeld) return
+    var R = gridOf()
+    panHeld = false
+    panGoal = Motion.stop(Layout.stops(R), pan, v, 0.12)
+    panVel = Motion.landing(v, panGoal - pan, 28)
     tick.start()
   }
   function panStep(dt) {
@@ -194,23 +218,21 @@ Item {
       // Holding something at the edge scrolls on.
       var l = held.x - snap.area.x, r = snap.area.x + snap.area.w - held.x, near = 80
       var push = l < near ? -(near - Math.max(0, l)) / near : r < near ? (near - Math.max(0, r)) / near : 0
-      panVel = 0
+      panStop()
       if (!push || (push < 0 && pan <= 0) || (push > 0 && pan >= R.max)) return false
       pan = Math.max(0, Math.min(R.max, pan + push * 1500 * dt))
       retarget(held, held.x, held.y)
       return true
     }
-    if (Date.now() - panStamp < 50) return true // the fingers have it
-    if (end !== pan) {
-      var s = still ? [0, 0] : Motion.spring(pan - end, panVel, 16, dt)
-      pan = end + s[0]; panVel = s[1]
-      if (Math.abs(s[0]) < 0.3 && Math.abs(panVel) < 5) { pan = end; panVel = 0; return false }
-      return true
-    }
-    if (still || Math.abs(panVel) < 12) { panVel = 0; return false }
-    pan += panVel * dt
-    panVel *= Math.exp(-3.6 * dt)
-    return true
+    // Fingers that rest do not say so.
+    if (panHeld && Date.now() - panStamp > 140) panLetGo(0)
+    if (panHeld) return true
+    if (panGoal === null) { if (end === pan) return false; panGoal = end }
+    var goal = Math.max(0, Math.min(R.max, panGoal)), s = still ? [0, 0] : Motion.spring(pan - goal, panVel, 28, dt)
+    pan = goal + s[0]; panVel = s[1]
+    if (Math.abs(s[0]) > 0.3 || Math.abs(panVel) > 5) return true
+    pan = goal; panStop()
+    return false
   }
 
   function place(at) {
@@ -440,7 +462,7 @@ Item {
     if (shown || !desktop) return
     var s = desktop.fullscreen ? null : desktop.snapshot()
     if (!s) { standby = false; return }
-    snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}; pan = middle(cur); panVel = 0
+    snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}; pan = middle(cur); panStop()
     names()
     compose()
     // Wait on the screen in use, so it is ready there and in nobody's way elsewhere.
@@ -453,7 +475,7 @@ Item {
     var s = desktop.snapshot()
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
-    pan = middle(cur); panVel = 0
+    pan = middle(cur); panStop()
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
     superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
@@ -875,7 +897,7 @@ Item {
   function fingers(dx, dy, ended) {
     var now = Date.now(), dt = Math.max(6, Math.min(40, now - fingerAt)) / 1000
     if (now - fingerAt > 150) { axis = ""; axisX = 0; axisY = 0 }
-    if (ended) { letGo(); axis = ""; axisX = 0; axisY = 0; fingerAt = 0; return }
+    if (ended) { letGo(); panLetGo(now - fingerAt > 90 ? 0 : panVel); axis = ""; axisX = 0; axisY = 0; fingerAt = 0; return }
     fingerAt = now
     if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen) return
     if (axis === "") {
@@ -1534,7 +1556,7 @@ Item {
           property real lx: -1
           property real ly: -1
           cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.closeHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
-          onPressed: function(m) { root.panVel = 0; root.press(m.x, m.y) }
+          onPressed: function(m) { root.panStop(); root.press(m.x, m.y) }
           onWheel: function(e) {
             // Qt rounds a finger's small steps to 0 px, but not in angleDelta,
             // which is 12 to a px. A wheel's steps there are larger than that.

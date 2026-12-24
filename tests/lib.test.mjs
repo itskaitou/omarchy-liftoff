@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
-const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid")
+const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
+const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -130,4 +130,15 @@ test("without: what it was split from gets the room", () => {
   assert.deepEqual(go([T("a", 0, 0, 500, 300)], "a"), {})
   const s = L.nest([three[1], three[2]], 980, 150, true, null, L.without(three, "a")); assert.deepEqual([s.onto, s.side, ...[s.x, s.y, s.w, s.h].map(Math.round)], ["b", "r", 500, 0, 500, 295])
   assert.equal(L.nest([T("b", 0, 0, 200, 600)], 190, 300, false, null, { b: T("b", 0, 0, 1000, 600) }).side, "r", "the long side is that of then")
+})
+test("sideways: let go, it stops at a column; thrown, at the next one", () => {
+  for (const f of [area, { x: 0, y: 26, w: 3440, h: 1414 }, { x: 0, y: 26, w: 1080, h: 1894 }]) for (const n of [6, 7, 9]) {
+    const R = L.grid(f, n), s = L.stops(R)
+    assert.equal(s[0], 0); assert.equal(s.at(-1), R.max)
+    s.slice(1).forEach((x, i) => { if (s.length > 2) assert.ok(x - s[i] >= R.step * 0.29 && x - s[i] <= R.step * 1.31, `gaps ${s} of ${R.step}`) })
+  }
+  const s = [0, 400, 800, 1200]
+  assert.equal(M.stop(s, 150, 0, 0.12), 0); assert.equal(M.stop(s, 250, 0, 0.12), 400)
+  assert.equal(M.stop(s, 20, 500, 0.12), 400); assert.equal(M.stop(s, 790, -500, 0.12), 400); assert.equal(M.stop(s, 400, 400, 0), 800)
+  assert.equal(M.stop(s, 100, 6000, 0.12), 800, "a hard one goes further"); assert.equal(M.stop(s, 1230, 900, 0.12), 1200); assert.equal(M.stop(s, -30, -900, 0.12), 0)
 })
