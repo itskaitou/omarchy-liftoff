@@ -18,6 +18,7 @@ Item {
   signal closeKey()  // Super + W while the overview is up
   signal grab(bool down) // Super + left button, over the overview
   signal focused(string id)
+  signal moveKey(int slot) // a key that moves a window to that one of the ten
   signal went(int n) // another workspace is in front now
   signal rested() // something about the windows changed a moment ago
 
@@ -245,6 +246,7 @@ Item {
       if (name === "workspacev2") root.went(parseInt(event.data) || 0)
       if (name === "activewindowv2") root.focused(String(event.data).replace(/^0x/, ""))
       if (name === "liftoffclear") { root.closeKey(); return }
+      if (name === "liftoffmove") { root.moveKey(Number(event.data) || 0); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
       if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }

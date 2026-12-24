@@ -141,6 +141,7 @@ Item {
     function onRested() { root.prepare() }
     function onWent(n) { root.went(n) }
     function onCloseKey() { root.closeOne() }
+    function onMoveKey(slot) { root.sendOne(slot) }
     function onFocused(id) { root.keep(id) }
     function onGrab(down) { if (!down) root.lift(pointer.mouseX, pointer.mouseY); else if (pointer.containsMouse) root.press(pointer.mouseX, pointer.mouseY) }
     function onSwipe(kind, a, b) {
@@ -839,6 +840,20 @@ Item {
     desktop.closeWindow(w.id)
     desktop.refresh()
   }
+  // Super + Shift + a number takes the same window to that workspace, from where it is.
+  function sendOne(slot) {
+    var w = toClose(), n = rail.base + slot, d = w ? disp["w" + w.id] : null
+    if (!d || !(slot > 0 && slot <= 10) || n === w.ws || w.id === closing || desktop.elsewhere(n)) return
+    var seen = pointer.containsMouse ? windowAt(pointer.mouseX, pointer.mouseY) : null
+    if (seen && seen.id === w.id) {
+      // Pressed again, it is the turn of the next one there.
+      closedAt = { x: pointer.mouseX, y: pointer.mouseY, ws: w.ws, key: false }
+      ring = false
+    }
+    var at = { x: d.x, y: d.y, k: d.k, nw: d.nw, nh: d.nh, o: 1 }
+    if (ids.indexOf(n) === -1) insert({ id: w.id, from: w.ws }, null, at, n)
+    else put(w.id, n, at)
+  }
   Timer { id: closeGiveUp; interval: 1500; onTriggered: root.closing = "" }
 
   // Two fingers up on a workspace throw it away. It goes along with them, and comes
@@ -1041,18 +1056,21 @@ Item {
     if (h.rail && !to) { insert(h, null, at, h.rail); return }
     if (to === -1 && gap) { insert(h, gap, at); return }
     if (to > 0 && to !== h.from) {
-      // Hold it where it was let go until Hyprland says where it landed.
-      sent[to] = true
-      dropped = { id: h.id, ws: to, at: at }
-      dropGiveUp.restart()
-      desktop.moveWindow(h.id, to)
-      desktop.refresh()
-      compose()
+      put(h.id, to, at)
       return
     }
     var f = {}
     f["w" + h.id] = at
     rebase(function() { gap = null }, f)
+  }
+  // Hold it where it was let go until Hyprland says where it landed.
+  function put(id, to, at) {
+    sent[to] = true
+    dropped = { id: id, ws: to, at: at }
+    dropGiveUp.restart()
+    desktop.moveWindow(id, to)
+    desktop.refresh()
+    compose()
   }
   // The new workspace grows out of the slot, its neighbours take their new
   // numbers, and the window stays put until Hyprland says how it fits there.

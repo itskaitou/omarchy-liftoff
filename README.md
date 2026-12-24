@@ -28,6 +28,7 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 | Drag a workspace | by the title bar that comes up when you point above it, or its wallpaper: swap it with another, or drop it on a number along the top to give it that one |
 | Two fingers up on a workspace | close everything on it, as does × on its title bar |
 | `Super + W` | close the window you point at |
+| `Super + Shift + 1` to `0` | move the window you point at to that workspace |
 | Two fingers sideways | see the rest, with more workspaces than fit |
 | Type | find a window, Enter goes to it |
 | Arrows, Enter | choose with the keyboard |
@@ -52,7 +53,7 @@ To open it with a key instead, bind `hl.dsp.global("liftoff:toggle")`.
 - The Hyprland plugin only fits the Hyprland it was built for. After an update it is built again at the next login.
 - After `omarchy plugin update`, log out and in to get the new version.
 - Windows are asked to close, so one with unsaved work can still ask you first.
-- `Super + W` is whatever key closes a window for you. In the overview it needs the Hyprland plugin.
+- `Super + W` and `Super + Shift +` a number are whatever keys do that for you. In the overview they need the Hyprland plugin.
 - `Super` + drag works too, the way it does on the desktop. That also needs the Hyprland plugin.
 - It opens on the screen in use and shows that screen's workspaces.
 - Tested on Hyprland 0.57.2.

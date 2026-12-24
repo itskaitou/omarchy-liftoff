@@ -21,6 +21,7 @@ extern "C" {
 #include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 
+#include "Hotkey.hpp"
 #include "Swipe.hpp"
 
 static HANDLE              g_handle = nullptr;
@@ -75,23 +76,36 @@ class CLiftoffGesture : public ITrackpadGesture {
     bool m_first = false;
 };
 
-// Is this whatever key closes a window here? Super + W, unless it was changed.
-static bool closesWindow(uint32_t keycode) {
+// What this key does here, with the modifiers that are down; null for nothing.
+static const Keybinds::SBindMetadata* boundTo(uint32_t keycode, auto&& wanted) {
     const auto keyboard = g_pSeatManager ? g_pSeatManager->m_keyboard.lock() : nullptr;
     const auto state    = keyboard ? (keyboard->m_xkbSymState ? keyboard->m_xkbSymState : keyboard->m_xkbState) : nullptr;
     if (!state || !Keybinds::mgr())
-        return false;
+        return nullptr;
 
     const auto code = keycode + 8; // evdev to xkb
     const auto sym  = xkb_keysym_to_lower(xkb_state_key_get_one_sym(state, code));
     const auto mods = keyboard->getModifiers() & ~(Input::HL_MODIFIER_CAPS | Input::HL_MODIFIER_MOD2);
-    return std::ranges::any_of(Keybinds::mgr()->registry().binds(), [&](const auto& bind) {
-        if (!bind || !bind->enabled() || bind->modifierMask() != mods || bind->metadata().handler != "HL.Dispatcher(close)")
-            return false;
-        return std::ranges::any_of(bind->keys(), [&](const auto& key) {
-            return !key.isMod() && ((key.keysym() && xkb_keysym_to_lower(*key.keysym()) == sym) || (key.keycode() && *key.keycode() == code));
-        });
-    });
+    for (const auto& bind : Keybinds::mgr()->registry().binds()) {
+        if (!bind || !bind->enabled() || bind->modifierMask() != mods || !wanted(bind->metadata()))
+            continue;
+        if (std::ranges::any_of(bind->keys(), [&](const auto& key) {
+                return !key.isMod() && ((key.keysym() && xkb_keysym_to_lower(*key.keysym()) == sym) || (key.keycode() && *key.keycode() == code));
+            }))
+            return &bind->metadata();
+    }
+    return nullptr;
+}
+
+// Is this whatever key closes a window here? Super + W, unless it was changed.
+static bool closesWindow(uint32_t keycode) {
+    return boundTo(keycode, [](const auto& m) { return m.handler == "HL.Dispatcher(close)"; });
+}
+
+// Or one that moves a window to a workspace, Super + Shift + a number: which one?
+static int movesWindow(uint32_t keycode) {
+    const auto* m = boundTo(keycode, [](const auto& m) { return m.description && moveSlot(*m.description); });
+    return m ? moveSlot(*m->description) : 0;
 }
 
 static void unbind() {
@@ -180,18 +194,24 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             send(std::move(*r.message));
     });
 
-    // It would close the window the overview was opened from, unseen. While the
-    // overview is up it is about the workspace under the pointer instead.
+    // These would close or move the window the overview was opened from, unseen.
+    // While the overview is up they are about the one under the pointer instead.
     g_onKey = Event::bus()->m_events.input.keyboard.key.listen([](const IKeyboard::SKeyEvent& e, Event::SCallbackInfo& info) {
         if (e.state == WL_KEYBOARD_KEY_STATE_RELEASED) {
             if (g_heldKey != e.keycode)
                 return;
             g_heldKey.reset();
             info.cancelled = true;
-        } else if (e.state == WL_KEYBOARD_KEY_STATE_PRESSED && g_swipe.isOpen(now()) && closesWindow(e.keycode)) {
+        } else if (e.state == WL_KEYBOARD_KEY_STATE_PRESSED && g_swipe.isOpen(now())) {
+            const int slot = movesWindow(e.keycode);
+            if (!slot && !closesWindow(e.keycode))
+                return;
             g_heldKey      = e.keycode;
             info.cancelled = true;
-            post("liftoffclear");
+            if (slot)
+                post("liftoffmove", std::to_string(slot));
+            else
+                post("liftoffclear");
         }
     });
 
