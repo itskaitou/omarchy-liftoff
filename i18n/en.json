@@ -3,6 +3,7 @@
   "find.hint": "Type to find a window",
   "find.go": "enter to go",
   "find.none": "no matching window",
+  "workspace": "Workspace %1",
   "prefs": "Preferences",
   "pref.view": "View",
   "pref.view.grid": "Grid",

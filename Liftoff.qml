@@ -576,7 +576,7 @@ Item {
     return 0
   }
   // The strip above a workspace, with its number: take the whole thing by that.
-  readonly property int headH: 25
+  readonly property int headH: 26
   function headAt(x, y) {
     if (prefs.view === "spread") return 0
     for (var i = 0; i < ids.length; i++) {
@@ -586,9 +586,18 @@ Item {
     }
     return 0
   }
-  // Pointing at that strip, the workspace itself answers: it comes up a little,
-  // outlined, and its number opens into a grip.
-  readonly property int gripped: target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse ? headAt(pointer.mouseX, pointer.mouseY) : 0
+  // Pointing at that strip, a title bar comes up out of the workspace: drag it by
+  // that, or close everything on it.
+  readonly property int gripped: {
+    if (target !== 1 || p < 0.6 || held || prefsOpen || !pointer.containsMouse) return 0
+    var x = pointer.mouseX, y = pointer.mouseY
+    return spent && Math.hypot(x - spent.x, y - spent.y) < 8 ? 0 : headAt(x, y)
+  }
+  function onClose(ws, x, y) {
+    var b = raw["p" + ws]
+    return !!b && on(ws).length > 0 && inside({ x: b.x + b.nw * b.k - headH - 5, y: b.y - headH, w: headH + 5, h: headH }, x, y)
+  }
+  readonly property bool closeHot: gripped > 0 && onClose(gripped, pointer.mouseX, pointer.mouseY)
   property int risen: 0
   onGrippedChanged: Qt.callLater(rise)
   onHeldChanged: if (!held) Qt.callLater(rise)
@@ -614,10 +623,12 @@ Item {
   }
   readonly property int aimed: superDown ? under : 0
   function clear() {
-    var ws = under
+    clearOne(under)
+  }
+  function clearOne(ws) {
     if (!ws || swiping || dropped || swapped || !on(ws).length) return
     clearing = ws
-    spent = { x: pointer.mouseX, y: pointer.mouseY }
+    spent = { x: pointer.mouseX, y: pointer.mouseY, t: Date.now() }
     clearGiveUp.restart()
     desktop.clearWorkspace(ws)
     desktop.refresh()
@@ -631,6 +642,9 @@ Item {
   function press(x, y) {
     if (target !== 1 || p < 0.35 || swiping || dropped || swapped || held) return
     if (prefsOpen) { prefsOpen = false; return }
+    // The second half of a double click on a close button is not about what came after.
+    if (spent && Date.now() - spent.t < 700 && Math.hypot(x - spent.x, y - spent.y) < 8) return
+    if (gripped && onClose(gripped, x, y)) { held = { none: true, close: gripped, sx: x, sy: y }; return }
     var head = headAt(x, y), w = head ? null : windowAt(x, y)
     var ws = head || (w ? 0 : workspaceAt(x, y))
     if (!w && !ws) { held = { none: true, sx: x, sy: y }; return }
@@ -675,7 +689,8 @@ Item {
     if (!h) return
     if (h.none) {
       if (Math.hypot(x - h.sx, y - h.sy) > 12) return
-      if (atPlus(x, y)) fresh()
+      if (h.close) { if (onClose(h.close, x, y)) clearOne(h.close) }
+      else if (atPlus(x, y)) fresh()
       else leave()
       return
     }
@@ -913,7 +928,7 @@ Item {
         }
         Rectangle {
           // the workspace you are about to pick up, or have
-          readonly property int ws: root.held && root.held.moved && root.held.ws ? root.held.ws : root.risen
+          readonly property int ws: root.held && root.held.ws ? root.held.ws : root.risen
           property int last: 0
           onWsChanged: if (ws) last = ws
           readonly property var b: root.box("p" + last)
@@ -961,37 +976,64 @@ Item {
             required property int modelData
             readonly property var b: root.box("p" + modelData)
             readonly property bool here: modelData === root.cur
-            readonly property bool hot: root.held ? root.held.ws === modelData : root.gripped === modelData
+            readonly property bool hot: root.held ? root.held.ws === modelData || root.held.close === modelData : root.gripped === modelData
             z: root.held && root.held.moved && root.held.ws === modelData ? 805 : 330
-            x: Math.round(b.x); y: Math.round(b.y - root.headH)
+            x: b.x; y: b.y - root.headH
             visible: opacity > 0
             opacity: root.labels * b.o
-            width: b.w; height: Style.space(19)
-            property real grip: hot ? 1 : 0
-            Behavior on grip { NumberAnimation { duration: Style.duration(head.hot ? 160 : 110); easing.type: Easing.OutCubic } }
+            width: b.w; height: root.headH
+            property real up: hot ? 1 : 0
+            Behavior on up { NumberAnimation { duration: Style.duration(head.hot ? 170 : 120); easing.type: Easing.OutCubic } }
+
             Rectangle {
-              readonly property real plain: Math.max(Style.space(19), num.implicitWidth + 8)
-              width: plain + Style.space(13) * head.grip; height: parent.height
-              radius: Math.min(Style.cornerRadius, height / 2)
-              color: head.here ? Commons.Color.foreground : Qt.alpha(Commons.Color.accent, 0)
-              Rectangle { anchors.fill: parent; radius: parent.radius; color: Commons.Color.accent; opacity: head.grip }
-              Grid {
-                // the grip
-                columns: 2; spacing: 2
-                anchors.verticalCenter: parent.verticalCenter
-                x: parent.width - width - Style.space(6)
-                opacity: head.grip
-                visible: opacity > 0
-                Repeater { model: 6; Rectangle { width: 2; height: 2; color: Commons.Color.background } }
-              }
+              width: Math.max(Style.space(19), num.implicitWidth + 8); height: Style.space(19)
+              color: head.here ? Commons.Color.foreground : "transparent"
+              opacity: 1 - head.up
               Text {
                 id: num
-                x: (parent.plain - width) / 2
-                anchors.verticalCenter: parent.verticalCenter
+                anchors.centerIn: parent
                 textFormat: Text.PlainText
                 text: Commons.I18n.formatNumber((head.modelData - 1) % 10 + 1)
-                color: head.here || head.grip > 0.5 ? Commons.Color.background : Commons.Color.foreground
+                color: head.here ? Commons.Color.background : Commons.Color.foreground
                 font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+              }
+            }
+            // The title bar, drawn up out of the workspace's top edge.
+            Item {
+              anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: -2; rightMargin: -2 } // as wide as the outline
+              height: parent.height * head.up
+              visible: head.up > 0
+              clip: true
+              Rectangle {
+                width: parent.width; height: head.height
+                color: Commons.Color.accent
+                Text {
+                  anchors { left: parent.left; right: parent.right; leftMargin: root.headH + 4; rightMargin: root.headH + 4; verticalCenter: parent.verticalCenter }
+                  horizontalAlignment: Text.AlignHCenter
+                  textFormat: Text.PlainText
+                  text: strings.t("workspace").arg(Commons.I18n.formatNumber((head.modelData - 1) % 10 + 1))
+                  elide: Text.ElideRight
+                  color: Commons.Color.background
+                  font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+                }
+                Rectangle {
+                  id: shut
+                  readonly property bool hot: head.hot && (root.closeHot || (root.held !== null && root.held.close === head.modelData))
+                  visible: root.on(head.modelData).length > 0
+                  anchors { right: parent.right; rightMargin: 3; verticalCenter: parent.verticalCenter }
+                  width: root.headH - 6; height: width
+                  radius: Math.min(Style.cornerRadius, width / 2)
+                  color: hot ? Commons.Color.background : "transparent"
+                  Repeater {
+                    model: [45, -45]
+                    Rectangle {
+                      required property int modelData
+                      anchors.centerIn: parent
+                      width: 11; height: 1.6; rotation: modelData; antialiasing: true
+                      color: shut.hot ? Commons.Color.accent : Commons.Color.background
+                    }
+                  }
+                }
               }
             }
           }
@@ -1025,7 +1067,7 @@ Item {
           // Windows sliding under a resting pointer are not a choice.
           property real lx: -1
           property real ly: -1
-          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
+          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.closeHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
           onPressed: function(m) { root.press(m.x, m.y) }
           onPositionChanged: function(m) {
             if (m.x === lx && m.y === ly) return
