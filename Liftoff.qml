@@ -249,7 +249,7 @@ Item {
       var f = off[k], alive = false
       for (var i = 0; i < keys.length; i++) {
         var a = keys[i], eps = a === "k" || a === "o" ? 0.0004 : 0.12
-        s = Motion.spring(f[a], f.v[a], 21, dt)
+        s = Motion.spring(f[a], f.v[a], f.pace || 21, dt)
         f[a] = s[0]; f.v[a] = s[1]
         if (Math.abs(s[0]) > eps || Math.abs(s[1]) > eps * 20) alive = true
       }
@@ -601,7 +601,12 @@ Item {
   property int risen: 0
   onGrippedChanged: Qt.callLater(rise)
   onHeldChanged: if (!held) Qt.callLater(rise)
-  function rise() { if (!held && shown && risen !== gripped) rebase(function() { risen = gripped }) }
+  function rise() {
+    if (held || !shown || risen === gripped) return
+    var quiet = Object.keys(off).length === 0
+    rebase(function() { risen = gripped })
+    if (quiet) for (var k in off) off[k].pace = 45 // as quick as the bar, unless things are on their way elsewhere
+  }
   // Where a held workspace would go: by the places themselves, as it is over them.
   function slotAt(x, y) {
     for (var i = 0; i < ids.length; i++) { var r = raw["p" + ids[i]]; if (inside({ x: r.x, y: r.y - headH, w: r.nw * r.k, h: r.nh * r.k + headH }, x, y)) return ids[i] }
@@ -936,7 +941,7 @@ Item {
           x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
           visible: opacity > 0
           opacity: ws ? 1 : 0
-          Behavior on opacity { NumberAnimation { duration: Style.duration(120) } }
+          Behavior on opacity { NumberAnimation { duration: Style.duration(60) } }
           color: "transparent"
           border.width: 2
           border.color: Commons.Color.accent
@@ -983,7 +988,7 @@ Item {
             opacity: root.labels * b.o
             width: b.w; height: root.headH
             property real up: hot ? 1 : 0
-            Behavior on up { NumberAnimation { duration: Style.duration(head.hot ? 170 : 120); easing.type: Easing.OutCubic } }
+            Behavior on up { NumberAnimation { duration: Style.duration(head.hot ? 80 : 60); easing.type: Easing.OutCubic } }
 
             Rectangle {
               width: Math.max(Style.space(19), num.implicitWidth + 8); height: Style.space(19)
