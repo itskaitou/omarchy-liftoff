@@ -1,0 +1,21 @@
+{
+  "name": "Liftoff",
+  "find.hint": "Type to find a window",
+  "find.go": "enter to go",
+  "find.none": "no matching window",
+  "prefs": "Preferences",
+  "pref.view": "View",
+  "pref.view.grid": "Grid",
+  "pref.view.strip": "Strip",
+  "pref.view.spread": "Spread",
+  "pref.swipe": "Swipe",
+  "pref.swipe.follow": "Follows fingers",
+  "pref.swipe.snap": "Quick snap",
+  "pref.travel": "Finger travel",
+  "pref.travel.short": "Short",
+  "pref.travel.medium": "Medium",
+  "pref.travel.long": "Long",
+  "pref.names": "Window names",
+  "pref.names.show": "Show",
+  "pref.names.hide": "Hide"
+}

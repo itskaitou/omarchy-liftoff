@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "itskaitou.liftoff",
+  "name": "Liftoff",
+  "version": "0.1.0",
+  "author": "itskaitou",
+  "license": "MIT",
+  "description": "Every workspace at a glance: swipe up to see all your windows live, and click one to go there",
+  "kinds": ["overlay"],
+  "keepLoaded": true,
+  "entryPoints": { "overlay": "Liftoff.qml" }
+}

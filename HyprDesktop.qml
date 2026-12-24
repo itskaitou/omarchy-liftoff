@@ -1,0 +1,148 @@
+import QtQuick
+import Quickshell
+import Quickshell.Hyprland
+import Quickshell.Io
+import Quickshell.Wayland
+
+// Everything Liftoff knows about, and does to, the real desktop.
+Item {
+  id: root
+
+  // Set while the overview is up: only then is it worth following changes.
+  property bool watching: false
+  property int borderSize: 2
+
+  signal changed()
+  signal swipe(string kind, real a, real b)
+  signal toggled()
+
+  // A live picture of one window, at whatever size it is given.
+  readonly property Component picture: Component {
+    ScreencopyView {
+      property string windowId: ""
+      readonly property var toplevel: root.toplevelFor(windowId)
+      readonly property bool ready: hasContent
+      captureSource: toplevel ? toplevel.wayland : null
+      live: true
+      paintCursor: false
+    }
+  }
+
+  function toplevelFor(id) {
+    var all = Hyprland.toplevels.values
+    for (var i = 0; i < all.length; i++) if (String(all[i].address) === id) return all[i]
+    return null
+  }
+
+  function refresh() {
+    Hyprland.refreshMonitors()
+    Hyprland.refreshWorkspaces()
+    Hyprland.refreshToplevels()
+  }
+
+  // The focused monitor's workspaces and windows. Window rects are relative to
+  // the area left over by the bar; hidden group tabs and special workspaces
+  // (the Quake console, the scratchpad) are left out.
+  function snapshot() {
+    var m = Hyprland.focusedMonitor
+    if (!m || !m.activeWorkspace || !(m.scale > 0)) return null
+    var ipc = m.lastIpcObject || {}, turned = (ipc.transform || 0) % 2 === 1
+    var w = (turned ? m.height : m.width) / m.scale, h = (turned ? m.width : m.height) / m.scale
+    var r = ipc.reserved || [0, 0, 0, 0]
+    var area = { x: r[0], y: r[1], w: w - r[0] - r[2], h: h - r[1] - r[3] }
+    var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = Hyprland.toplevels.values
+    for (var i = 0; i < all.length; i++) {
+      var t = all[i], o = t.lastIpcObject, ws = t.workspace
+      if (!o || !o.size || !ws || ws.id <= 0 || !ws.monitor || ws.monitor.name !== m.name) continue
+      if (o.hidden || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
+      if (ids.indexOf(ws.id) === -1) ids.push(ws.id)
+      wins.push({
+        id: String(t.address), ws: ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
+        x: o.at[0] - m.x - area.x, y: o.at[1] - m.y - area.y, w: o.size[0], h: o.size[1],
+        floating: o.floating === true, order: o.focusHistoryID === undefined ? 999 : o.focusHistoryID
+      })
+    }
+    ids.sort(function(a, b) { return a - b })
+    return { monitor: m.name, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins }
+  }
+
+  // Omarchy gives each monitor its own ten workspaces: stay inside them.
+  function freeWorkspace(cur) {
+    var used = {}, all = Hyprland.workspaces.values
+    for (var i = 0; i < all.length; i++) used[all[i].id] = true
+    var base = Math.floor((cur - 1) / 10) * 10
+    for (var n = base + 1; n <= base + 10; n++) if (!used[n]) return n
+    return 0
+  }
+
+  function target(id) {
+    return /^(0x)?[0-9a-f]+$/i.test(id) ? "window = \"address:" + (id.indexOf("0x") === 0 ? id : "0x" + id) + "\"" : ""
+  }
+  function focusWindow(id) {
+    var t = target(id)
+    if (!t) return
+    Hyprland.dispatch("hl.dsp.focus({ " + t + " })")
+    Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })")
+  }
+  function focusWorkspace(n) {
+    if (n > 0) Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })")
+  }
+  function moveWindow(id, n) {
+    var t = target(id)
+    if (t && n > 0) Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })")
+  }
+
+  // Lets the native plugin claim swipes while the overview is up. It forgets
+  // after five seconds, so this is repeated for as long as that is true.
+  function setOpen(open) {
+    Hyprland.dispatch("function() local p = hl.plugin and hl.plugin.liftoff; if p then p.set_open(" + (open === true) + ") end end")
+  }
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = String(event.name)
+      if (name === "liftoffswipe") {
+        var p = String(event.data).split(",")
+        root.swipe(p[0], Number(p[1]) || 0, Number(p[2]) || 0)
+        return
+      }
+      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|configreloaded)$/.test(name)) refreshSoon.restart()
+    }
+  }
+  Timer { id: refreshSoon; interval: 8; onTriggered: root.refresh() }
+
+  Instantiator {
+    model: root.watching ? Hyprland.toplevels : null
+    delegate: Connections {
+      required property var modelData
+      target: modelData
+      function onLastIpcObjectChanged() { settle.restart() }
+      function onWorkspaceChanged() { settle.restart() }
+      function onTitleChanged() { settle.restart() }
+    }
+    onObjectAdded: settle.restart()
+    onObjectRemoved: settle.restart()
+  }
+  Timer { id: settle; interval: 0; onTriggered: if (root.watching) root.changed() }
+
+  Process {
+    running: true
+    command: ["hyprctl", "-j", "getoption", "general:border_size"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try { var n = JSON.parse(text).int; if (n >= 0 && n < 50) root.borderSize = n } catch (e) {}
+      }
+    }
+  }
+
+  // hl.dsp.global("liftoff:toggle"), for a key or a plain gesture.
+  GlobalShortcut {
+    appid: "liftoff"
+    name: "toggle"
+    description: "Show or hide the window overview"
+    onPressed: root.toggled()
+  }
+
+  Component.onCompleted: refresh()
+}
