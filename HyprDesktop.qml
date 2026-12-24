@@ -56,8 +56,34 @@ Item {
     }
   }
 
+  // An answer from Hyprland that was on its way while a window closed makes
+  // Quickshell list that window again, for good. So keep count of what is gone:
+  // as it closes, and by asking what there really is once things are quiet.
+  property var gone: ({})
+  function plain(address) { return String(address).replace(/^0x/, "") }
+  function windows() { return Hyprland.toplevels.values.filter(function(t) { return !root.gone[plain(t.address)] }) }
+  property var asked: []
+  function sweep() {
+    if (census.running) return
+    asked = windows().map(function(t) { return plain(t.address) })
+    census.running = true
+  }
+  Process {
+    id: census
+    command: ["hyprctl", "-j", "clients"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var there = {}, lost = false
+        try { JSON.parse(text).forEach(function(c) { there[root.plain(c.address)] = true }) } catch (e) { return }
+        // Only those known before asking: a newer one is not in the answer yet.
+        root.asked.forEach(function(id) { if (!there[id]) { root.gone[id] = true; lost = true } })
+        if (lost) { settle.restart(); if (!root.watching) root.rested() }
+      }
+    }
+  }
+
   function toplevelFor(id) {
-    var all = Hyprland.toplevels.values
+    var all = root.windows()
     for (var i = 0; i < all.length; i++) if (String(all[i].address) === id) return all[i]
     return null
   }
@@ -78,7 +104,7 @@ Item {
     var w = (turned ? m.height : m.width) / m.scale, h = (turned ? m.width : m.height) / m.scale
     var r = !covered(m) && ipc.reserved || [0, 0, 0, 0] // fullscreen, there is no bar to leave alone
     var area = { x: r[0], y: r[1], w: w - r[0] - r[2], h: h - r[1] - r[3] }
-    var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = Hyprland.toplevels.values
+    var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = root.windows()
     for (var i = 0; i < all.length; i++) {
       var t = all[i], o = t.lastIpcObject, ws = o && o.workspace
       if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id) continue
@@ -146,7 +172,7 @@ Item {
   // By what Hyprland says of each window: Quickshell can lose track of a workspace
   // that changed its number.
   function workspaceOf(t) { var o = t.lastIpcObject; return o && o.workspace ? o.workspace.id : 0 }
-  function used() { return Hyprland.workspaces.values.map(function(w) { return w.id }).concat(Hyprland.toplevels.values.map(workspaceOf)) }
+  function used() { return Hyprland.workspaces.values.map(function(w) { return w.id }).concat(root.windows().map(workspaceOf)) }
   // Renumbers workspaces to make room, then gives a window the new one.
   function insertWorkspace(moves, id, n) {
     var t = target(id)
@@ -159,7 +185,7 @@ Item {
   // Asks every window there to close, the tabs hidden in a group too. One with
   // something unsaved may ask first, and stay.
   function clearWorkspace(n) {
-    var all = Hyprland.toplevels.values.slice()
+    var all = root.windows().slice()
     for (var i = 0; i < all.length; i++) {
       var t = workspaceOf(all[i]) === n ? target(String(all[i].address)) : ""
       if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })")
@@ -177,6 +203,8 @@ Item {
     target: Hyprland
     function onRawEvent(event) {
       var name = String(event.name)
+      if (name === "openwindow") delete root.gone[root.plain(String(event.data).split(",")[0])]
+      if (name === "closewindow") { root.gone[root.plain(event.data)] = true; settle.restart() }
       if (name === "liftoffswipe") {
         var p = String(event.data).split(",")
         root.swipe(p[0], Number(p[1]) || 0, Number(p[2]) || 0)
@@ -188,7 +216,7 @@ Item {
       if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }
-  Timer { id: rest; interval: 500; onTriggered: root.rested() }
+  Timer { id: rest; interval: 500; onTriggered: { root.sweep(); root.rested() } }
   Timer { id: refreshSoon; interval: 8; onTriggered: root.refresh() }
 
   Instantiator {
