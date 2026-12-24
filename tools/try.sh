@@ -27,9 +27,16 @@ on)
   mkdir -p "$target" "$(dirname "$lib")"
   git -C "$repo" archive HEAD | tar -x -C "$target"
   touch "$target/$mark"
+  # LIFTOFF_TIMING=1 logs where each opening spends its time.
+  [[ -z ${LIFTOFF_TIMING:-} ]] || sed -i 's/bool timing: false/bool timing: true/' "$target/Liftoff.qml"
   omarchy-shell shell rescanPlugins >/dev/null
   sleep 1
   omarchy plugin enable "$id"
+  # The shell keeps old code cached; only this makes it read the new files.
+  omarchy-shell shell reloadPlugins >/dev/null
+  # The overview starts out looking like the desktop, so a fade would only
+  # hide the first part of the motion.
+  lua 'hl.layer_rule({ match = { namespace = "^liftoff$" }, no_anim = true, animation = "none" })' >/dev/null
 
   unload
   follow=no

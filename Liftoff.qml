@@ -51,7 +51,7 @@ Item {
 
   readonly property var keys: ["x", "y", "k", "nw", "nh", "o"]
   readonly property bool still: Style.duration(100) === 0 // animations are off
-  readonly property real openW: 18
+  readonly property real openW: 14
   readonly property real closeW: 21
 
   // ---- preferences
@@ -275,6 +275,7 @@ Item {
   readonly property bool timing: false
   property var marks: []
   function mark(what) { if (timing) marks.push(what + " " + (marks.length ? Date.now() - marks.t0 : (marks.t0 = Date.now(), 0))) }
+  Component.onCompleted: if (timing) console.info("liftoff timing: loaded", Qt.resolvedUrl("."))
   onRevealedChanged: if (revealed) mark("pictures")
   function hide() {
     if (timing) console.info("liftoff timing:", marks.join(", "))

@@ -50,10 +50,15 @@ class CSwipe {
     }
 
     SResult update(double dx, double dy, uint32_t timeMs) {
-        if (!m_claimed)
+        if (!m_claimed) {
+            m_y += dy;
             return {};
-        if (m_axis == AXIS_VERTICAL)
-            return {.claim = true, .message = moved(dy, timeMs)};
+        }
+        if (m_axis == AXIS_VERTICAL) {
+            const double up = dy + m_y; // with what it took to tell the direction
+            m_y             = 0;
+            return {.claim = true, .message = moved(up, timeMs)};
+        }
         if (m_axis == AXIS_HORIZONTAL)
             return {.claim = true};
 
@@ -75,6 +80,12 @@ class CSwipe {
         if (m_axis != AXIS_VERTICAL)
             return {.claim = true};
         return {.claim = true, .message = finished(cancelled, timeMs)};
+    }
+
+    // Hyprland waits for 5 px before it picks a gesture and keeps them to
+    // itself. This is everything since the fingers started moving.
+    double travelled() const {
+        return m_y;
     }
 
     // messages, shared by both routes; the trackpad reports up as negative

@@ -44,16 +44,22 @@ class CLiftoffGesture : public ITrackpadGesture {
     void begin(const STrackpadGestureBegin& e) override {
         ITrackpadGesture::begin(e);
         send(CSwipe::started());
+        m_first = true;
     }
 
     void update(const STrackpadGestureUpdate& e) override {
-        if (e.swipe)
-            send(CSwipe::moved(e.swipe->delta.y * e.scale, e.swipe->timeMs));
+        if (!e.swipe)
+            return;
+        send(CSwipe::moved((m_first ? g_swipe.travelled() : e.swipe->delta.y) * e.scale, e.swipe->timeMs));
+        m_first = false;
     }
 
     void end(const STrackpadGestureEnd& e) override {
         send(CSwipe::finished(!e.swipe || e.swipe->cancelled, e.swipe ? e.swipe->timeMs : 0));
     }
+
+  private:
+    bool m_first = false;
 };
 
 static void unbind() {
