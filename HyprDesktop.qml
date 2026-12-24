@@ -34,6 +34,23 @@ Item {
       live: false
       // `ready` again once there is a picture from after this call.
       function renew() { dropped = true; dropped = false }
+
+      // Hyprland refuses a picture when the window is resized while it is being
+      // taken, and then nothing asks for another. So ask again: at once when a
+      // picture is lost, and now and then while one is overdue.
+      property bool lost: false
+      property int tries: 0
+      onHasContentChanged: {
+        lost = !hasContent && !dropped
+        if (hasContent) tries = 0
+      }
+      onToplevelChanged: tries = 0
+      Timer {
+        interval: parent.lost ? 30 : 400
+        repeat: true
+        running: parent.toplevel !== null && !parent.hasContent && parent.tries < 10
+        onTriggered: { parent.tries++; parent.lost = false; parent.renew() }
+      }
       paintCursor: false
     }
   }
