@@ -498,8 +498,9 @@ Item {
     // key press (no speed at all) wants to be there.
     closeW = pace || 32
     if (to) going = null
-    if (to) openW = speed === undefined ? 29 : 17 + 17 * Math.max(0, Math.min(1, (speed - 1.2) / 2.2))
-    vel = Motion.landing(speed === undefined ? vel : speed, to - p, to ? openW : closeW)
+    var flick = to && speed !== undefined ? Math.max(0, Math.min(1, (speed - 1.2) / 2.2)) : 0
+    if (to) openW = speed === undefined ? 29 : 17 + 29 * flick
+    vel = Motion.landing(speed === undefined ? vel : speed * (1 + 0.6 * flick), to - p, to ? openW : closeW)
     if (to === 0 && p <= 0 && vel < 0) vel = 0 // already home
     if (desktop) desktop.setOpen(to === 1, snap)
     tick.start()
