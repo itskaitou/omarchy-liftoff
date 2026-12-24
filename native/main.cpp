@@ -1,0 +1,138 @@
+// Liftoff's optional Hyprland plugin: tells the overview how far the fingers
+// have moved while a swipe is still going on. Everything visual is in the shell.
+
+#include <chrono>
+#include <cmath>
+#include <stdexcept>
+
+extern "C" {
+#include <lauxlib.h>
+#include <lua.h>
+}
+
+#include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/ipc/s2/S2.hpp>
+#include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
+#include <hyprland/src/plugins/PluginAPI.hpp>
+
+#include "Swipe.hpp"
+
+static HANDLE              g_handle = nullptr;
+static CSwipe              g_swipe;
+static uint32_t            g_boundFingers = 0; // 0 while no gesture of ours is registered
+static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd;
+
+static uint64_t now() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+static void send(std::string&& data) {
+    if (const auto& sock = IPC::Socket2::sock())
+        sock->postEvent({.event = "liftoffswipe", .data = std::move(data)});
+}
+
+class CLiftoffGesture : public ITrackpadGesture {
+  public:
+    CLiftoffGesture() = default;
+
+    // A config reload throws every gesture away, ours included.
+    ~CLiftoffGesture() override {
+        g_boundFingers = 0;
+    }
+
+    void begin(const STrackpadGestureBegin& e) override {
+        ITrackpadGesture::begin(e);
+        send(CSwipe::started());
+    }
+
+    void update(const STrackpadGestureUpdate& e) override {
+        if (e.swipe)
+            send(CSwipe::moved(e.swipe->delta.y * e.scale, e.swipe->timeMs));
+    }
+
+    void end(const STrackpadGestureEnd& e) override {
+        send(CSwipe::finished(!e.swipe || e.swipe->cancelled, e.swipe ? e.swipe->timeMs : 0));
+    }
+};
+
+static void unbind() {
+    if (g_boundFingers && g_pTrackpadGestures)
+        (void)g_pTrackpadGestures->removeGesture(g_boundFingers, TRACKPAD_GESTURE_DIR_UP, Input::HL_MODIFIER_NONE, 1.F, false);
+    g_boundFingers = 0;
+    g_swipe.setFingers(0);
+}
+
+// hl.plugin.liftoff.bind(fingers) -> true, or nil and the reason
+static int luaBind(lua_State* L) {
+    const double n = luaL_checknumber(L, 1);
+    if (n != std::floor(n) || n < 3 || n > 5)
+        return luaL_error(L, "liftoff.bind: fingers must be 3, 4 or 5");
+
+    unbind();
+    const auto fingers = static_cast<uint32_t>(n);
+    const auto added   = g_pTrackpadGestures->addGesture(makeUnique<CLiftoffGesture>(), fingers, TRACKPAD_GESTURE_DIR_UP, Input::HL_MODIFIER_NONE, 1.F, false);
+    if (!added) {
+        lua_pushnil(L);
+        lua_pushstring(L, added.error().c_str());
+        return 2;
+    }
+
+    g_boundFingers = fingers;
+    g_swipe.setFingers(fingers);
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// hl.plugin.liftoff.set_open(open), renewed by the shell while the overview is up
+static int luaSetOpen(lua_State* L) {
+    g_swipe.setOpen(lua_toboolean(L, 1), now());
+    return 0;
+}
+
+APICALL EXPORT std::string PLUGIN_API_VERSION() {
+    return HYPRLAND_API_VERSION;
+}
+
+APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
+    g_handle = handle;
+
+    // Built for another Hyprland, the structs may not line up. Refuse to load
+    // rather than bring the desktop down; the overview works without us.
+    if (std::string{__hyprland_api_get_hash()} != __hyprland_api_get_client_hash())
+        throw std::runtime_error("[liftoff] built for a different Hyprland, rebuild it");
+
+    if (!HyprlandAPI::addLuaFunction(handle, "liftoff", "bind", luaBind) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "set_open", luaSetOpen))
+        throw std::runtime_error("[liftoff] could not register its Lua functions");
+
+    auto& swipe = Event::bus()->m_events.gesture.swipe;
+
+    g_onBegin = swipe.begin.listen([](const IPointer::SSwipeBeginEvent& e, Event::SCallbackInfo& info) {
+        if (g_swipe.begin(e.fingers, now()).claim)
+            info.cancelled = true;
+    });
+    g_onUpdate = swipe.update.listen([](const IPointer::SSwipeUpdateEvent& e, Event::SCallbackInfo& info) {
+        auto r = g_swipe.update(e.delta.x, e.delta.y, e.timeMs);
+        if (r.claim)
+            info.cancelled = true;
+        if (r.message)
+            send(std::move(*r.message));
+    });
+    g_onEnd = swipe.end.listen([](const IPointer::SSwipeEndEvent& e, Event::SCallbackInfo& info) {
+        auto r = g_swipe.end(e.cancelled, e.timeMs);
+        if (r.claim)
+            info.cancelled = true;
+        if (r.message)
+            send(std::move(*r.message));
+    });
+
+    return {.name = "liftoff", .description = "Lets the Liftoff overview follow your fingers", .author = "itskaitou", .version = "0.1.0"};
+}
+
+APICALL EXPORT void PLUGIN_EXIT() {
+    g_onBegin.reset();
+    g_onUpdate.reset();
+    g_onEnd.reset();
+    // Its code goes away with this library, so it cannot stay registered.
+    unbind();
+}
