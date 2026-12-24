@@ -80,8 +80,8 @@ Item {
     var area = { x: r[0], y: r[1], w: w - r[0] - r[2], h: h - r[1] - r[3] }
     var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = Hyprland.toplevels.values
     for (var i = 0; i < all.length; i++) {
-      var t = all[i], o = t.lastIpcObject, ws = t.workspace
-      if (!o || !o.size || !ws || ws.id <= 0 || !ws.monitor || ws.monitor.name !== m.name) continue
+      var t = all[i], o = t.lastIpcObject, ws = o && o.workspace
+      if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id) continue
       if (o.hidden || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
       if (ids.indexOf(ws.id) === -1) ids.push(ws.id)
       wins.push({
@@ -96,8 +96,8 @@ Item {
 
   // Omarchy gives each monitor its own ten workspaces: stay inside them.
   function freeWorkspace(cur) {
-    var used = {}, all = Hyprland.workspaces.values
-    for (var i = 0; i < all.length; i++) used[all[i].id] = true
+    var used = {}, all = root.used()
+    for (var i = 0; i < all.length; i++) used[all[i]] = true
     var base = Math.floor((cur - 1) / 10) * 10
     for (var n = base + 1; n <= base + 10; n++) if (!used[n]) return n
     return 0
@@ -105,6 +105,11 @@ Item {
 
   function target(id) {
     return /^(0x)?[0-9a-f]+$/i.test(id) ? "window = \"address:" + (id.indexOf("0x") === 0 ? id : "0x" + id) + "\"" : ""
+  }
+  // On an empty workspace no window has the keyboard, least of all a hidden one.
+  function dropFocus() {
+    Hyprland.dispatch("function() local p, w, a = hl.plugin and hl.plugin.liftoff, hl.get_active_window(), hl.get_active_workspace() "
+      + "if p and p.no_focus and w and w.workspace and a and w.workspace.id > 0 and w.workspace.id ~= a.id then p.no_focus() end end")
   }
   // Going somewhere here must not take the pointer along: it stays where it is.
   function still(what) {
@@ -137,7 +142,10 @@ Item {
     Hyprland.dispatch("function() " + step(a, spare) + step(b, a) + step(spare, b) + "end")
   }
 
-  function used() { return Hyprland.workspaces.values.map(function(w) { return w.id }) }
+  // By what Hyprland says of each window: Quickshell can lose track of a workspace
+  // that changed its number.
+  function workspaceOf(t) { var o = t.lastIpcObject; return o && o.workspace ? o.workspace.id : 0 }
+  function used() { return Hyprland.workspaces.values.map(function(w) { return w.id }).concat(Hyprland.toplevels.values.map(workspaceOf)) }
   // Renumbers workspaces to make room, then gives a window the new one.
   function insertWorkspace(moves, id, n) {
     var t = target(id)
@@ -151,7 +159,7 @@ Item {
   function clearWorkspace(n) {
     var all = Hyprland.toplevels.values.slice()
     for (var i = 0; i < all.length; i++) {
-      var t = all[i].workspace && all[i].workspace.id === n ? target(String(all[i].address)) : ""
+      var t = workspaceOf(all[i]) === n ? target(String(all[i].address)) : ""
       if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })")
     }
   }

@@ -12,6 +12,7 @@ extern "C" {
 #include <lua.h>
 }
 
+#include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprland/src/keybinds/Manager.hpp>
@@ -132,6 +133,14 @@ static int luaSetOpen(lua_State* L) {
     return 0;
 }
 
+// hl.plugin.liftoff.no_focus(), for a workspace with nothing on it. Hyprland gives
+// the keyboard back to the last window, even one that is out of sight.
+static int luaNoFocus(lua_State* L) {
+    if (const auto& focus = Desktop::focusState())
+        focus->resetWindowFocus();
+    return 0;
+}
+
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
     return HYPRLAND_API_VERSION;
 }
@@ -146,7 +155,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     if (std::string{__hyprland_api_get_hash()} != __hyprland_api_get_client_hash())
         throw std::runtime_error("[liftoff] built for a different Hyprland, rebuild it");
 
-    if (!HyprlandAPI::addLuaFunction(handle, "liftoff", "bind", luaBind) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "set_open", luaSetOpen))
+    if (!HyprlandAPI::addLuaFunction(handle, "liftoff", "bind", luaBind) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "set_open", luaSetOpen) ||
+        !HyprlandAPI::addLuaFunction(handle, "liftoff", "no_focus", luaNoFocus))
         throw std::runtime_error("[liftoff] could not register its Lua functions");
 
     auto& swipe = Event::bus()->m_events.gesture.swipe;

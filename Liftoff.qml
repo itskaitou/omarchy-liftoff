@@ -472,6 +472,7 @@ Item {
     mark("closed")
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
+    if (chosen && !chosen.id && target === 0) desktop.dropFocus()
     going = null; again.stop(); risen = 0; gap = null; slotWas = null
     held = null; dropped = null; prefsOpen = false
     if (desktop) desktop.watching = false
@@ -502,7 +503,7 @@ Item {
     query = ""; ring = false; prefsOpen = false
     if (look !== cur) rebase(function() { look = cur })
     aim(0, speed)
-    if (snap && Object.keys(sent).length && !on(cur).length) { going = { ws: cur, id: "", from: 0, tries: 0 }; again.restart() }
+    if (snap && Object.keys(sent).length && !on(cur).length) { going = { ws: cur, id: "", from: 0, tries: 0 }; landOn("", cur); again.restart() }
   }
   // Where we are landing. Letting go of the keyboard can make Hyprland focus the
   // window we came from, and take its workspace back with it, most of all after
@@ -513,7 +514,7 @@ Item {
     if (to.id) desktop.focusWindow(to.id)
     else if (to.tries || to.ws !== snap.cur) desktop.focusWorkspace(to.ws)
     if (to.tries) return
-    chosen = to.id ? { id: to.id, until: Date.now() + 700, tries: 0 } : null
+    landOn(to.id, to.ws)
     again.restart()
   }
   // Where windows went from here. Emptying this workspace has the same effect when
@@ -521,14 +522,20 @@ Item {
   property var sent: ({})
   // The pointer stays where it is, and Hyprland focuses what is under it once the
   // overview lets go. For that moment the window that was picked goes first.
+  // Without one, on an empty workspace, nothing may have the keyboard.
   property var chosen: null
   function keep(id) {
     if (!chosen || !id || id === chosen.id.replace(/^0x/, "")) return
     if (target === 1 || swiping || Date.now() > chosen.until || chosen.tries++ > 5) { chosen = null; return }
     var c = chosen
-    Qt.callLater(function() { if (chosen === c) desktop.focusWindow(c.id) })
+    Qt.callLater(function() { if (chosen === c) { if (c.id) desktop.focusWindow(c.id); else desktop.dropFocus() } })
   }
-  function goAgain() { if (going && target === 0 && !swiping && going.tries++ < 4) send(going) }
+  function landOn(id, ws) { chosen = id || !on(ws).length ? { id: id, until: Date.now() + 700, tries: 0 } : null }
+  function goAgain() {
+    if (!going || target !== 0 || swiping || going.tries++ >= 4) return
+    send(going)
+    if (chosen && !chosen.id) desktop.dropFocus()
+  }
   Timer { id: again; interval: 60; onTriggered: root.goAgain() }
   function jump(ws, id) {
     if (!snap || ids.indexOf(ws) === -1) return
