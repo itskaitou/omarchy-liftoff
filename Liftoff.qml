@@ -64,7 +64,7 @@ Item {
     onAdapterUpdated: writeAdapter()
     JsonAdapter {
       id: stored
-      property string view: "grid"
+      property string view: "row"
       property string swipe: "follow"
       property string travel: "medium"
       property string names: "show"
@@ -72,13 +72,13 @@ Item {
   }
   // Hand-edited values that mean nothing fall back to the default.
   readonly property var prefs: ({
-    view: ["grid", "strip", "spread"].indexOf(stored.view) !== -1 ? stored.view : "grid",
+    view: ["row", "grid", "strip", "spread"].indexOf(stored.view) !== -1 ? stored.view : "row",
     swipe: stored.swipe === "snap" ? "snap" : "follow",
     travel: Motion.TRAVEL[stored.travel] ? stored.travel : "medium",
     names: stored.names === "hide" ? "hide" : "show"
   })
   function choose(key, value) {
-    if (key === "view") rebase(function() { stored.view = value; look = cur })
+    if (key === "view") rebase(function() { stored.view = value; look = cur; pan = middle(cur); panVel = 0 })
     else stored[key] = value
   }
 
@@ -109,7 +109,7 @@ Item {
       swapped = null
       swapGiveUp.stop()
     }
-    if (going && target === 0 && s.cur === going.from && s.cur !== going.ws) goAgain()
+    if (going && target === 0 && s.cur !== going.ws && (s.cur === going.from || sent[s.cur])) goAgain()
     // Until it is dropped, a held window stays where it was picked up.
     var from = {}
     if (dropped) {
@@ -147,8 +147,68 @@ Item {
   }
 
   // ---- geometry
+  function layout(at, wins) { return Layout.compute({ view: prefs.view, p: at, cur: cur, look: look, area: snap.area, ids: ids, wins: wins, pan: pan }) }
+
+  // ---- the row, scrolled sideways: along with two fingers, and on after them
+  property real pan: 0
+  property real panVel: 0      // px per second
+  property real panStamp: 0
+  readonly property bool rowed: prefs.view === "row" && snap !== null
+  function rowOf() { return Layout.row(snap.area, ids.length) }
+  function middle(ws) {
+    if (!snap) return 0
+    var R = rowOf()
+    return Math.max(0, Math.min(R.max, ids.indexOf(ws) * R.step + R.w / 2 - R.view / 2))
+  }
+  // Brings a workspace chosen with the keyboard into sight.
+  function reveal(ws) {
+    if (!rowed || !ws) return
+    var R = rowOf(), x = ids.indexOf(ws) * R.step
+    if (x < pan || x + R.w > pan + R.view) { panVel = 0; rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
+  }
+  function scroll(dx, dy, fingers) {
+    if (!rowed || target !== 1 || swiping || prefsOpen) return
+    var R = rowOf(), by = -(Math.abs(dx) >= Math.abs(dy) ? dx : dy), now = Date.now()
+    if (!by || !R.max) return
+    if (!fingers) { panVel += by * 4.5; panVel = Math.max(-6000, Math.min(6000, panVel)); panStamp = 0; tick.start(); return }
+    var dt = Math.max(6, Math.min(40, now - panStamp)) / 1000
+    panVel = now - panStamp > 80 ? by / 0.016 * 0.5 : panVel + (by / dt - panVel) * 0.4
+    panStamp = now
+    // The ends give a little, and pull back.
+    if ((pan < 0 && by < 0) || (pan > R.max && by > 0)) by *= 0.35
+    pan += by
+    if (held && held.moved) retarget(held, held.x, held.y)
+    compose()
+    tick.start()
+  }
+  function panStep(dt) {
+    if (!rowed) return false
+    var R = rowOf(), end = Math.max(0, Math.min(R.max, pan))
+    if (held && held.moved && R.max) {
+      // Holding something at the edge scrolls on.
+      var l = held.x - snap.area.x, r = snap.area.x + snap.area.w - held.x, near = 80
+      var push = l < near ? -(near - Math.max(0, l)) / near : r < near ? (near - Math.max(0, r)) / near : 0
+      panVel = 0
+      if (!push || (push < 0 && pan <= 0) || (push > 0 && pan >= R.max)) return false
+      pan = Math.max(0, Math.min(R.max, pan + push * 1500 * dt))
+      retarget(held, held.x, held.y)
+      return true
+    }
+    if (Date.now() - panStamp < 50) return true // the fingers have it
+    if (end !== pan) {
+      var s = still ? [0, 0] : Motion.spring(pan - end, panVel, 16, dt)
+      pan = end + s[0]; panVel = s[1]
+      if (Math.abs(s[0]) < 0.3 && Math.abs(panVel) < 5) { pan = end; panVel = 0; return false }
+      return true
+    }
+    if (still || Math.abs(panVel) < 12) { panVel = 0; return false }
+    pan += panVel * dt
+    panVel *= Math.exp(-3.6 * dt)
+    return true
+  }
+
   function place(at) {
-    var out = Layout.compute({ view: prefs.view, p: at, cur: cur, look: look, area: snap.area, ids: ids, wins: wins })
+    var out = layout(at, wins)
     var q = risen ? out["p" + risen] : null
     if (q) {
       // Towards you by a few px, whatever its size.
@@ -174,13 +234,11 @@ Item {
   property var slotWas: null
   function part(out) {
     out.slot = slotWas ? Object.assign({}, slotWas, { o: 0 }) : { x: 0, y: 0, k: 1, nw: 0, nh: 0, o: 0 }
-    if (!gap || !ids.length) return
+    if (!gap || gap.at === ids.length) return // at the end there is the + already
     var R = slots(out), n = R[gap.by], strip = prefs.view === "strip", g = strip ? 16 : 26, w = strip ? 62 : 84, edge = gap.after ? n.x + n.w : n.x
     var x = Math.max(snap.area.x + 8, Math.min(snap.area.x + snap.area.w - w - 8, edge + (gap.after ? g : -g) / 2 - w / 2))
     var right = Infinity, left = -Infinity, row = function(r) { return Math.abs(r.y - n.y) < 4 }
     R.forEach(function(r) { if (row(r)) { if (r.x >= edge - 1) right = Math.min(right, r.x); else left = Math.max(left, r.x + r.w) } })
-    var last = gap.at === ids.length
-    if (last && out.plus.o) right = Math.min(right, out.plus.x)
     var dr = Math.max(0, x + w + 8 - right), dl = Math.min(0, x - 8 - left)
     ids.forEach(function(id, i) {
       if (!row(R[i])) return
@@ -189,7 +247,7 @@ Item {
       out["p" + id].x += d
       on(id).forEach(function(v) { out["w" + v.id].x += d })
     })
-    if (row({ y: out.plus.y }) || last || !strip) out.plus.x += dr
+    if (row({ y: out.plus.y }) && out.plus.x >= edge) out.plus.x += dr
     out.slot = { x: x, y: n.y, k: 1, nw: w, nh: n.h, o: 1 }
   }
   function openGap(to) {
@@ -210,12 +268,13 @@ Item {
   // Which workspace a held window is over, or else the gap it would open. Asked of
   // the layout before anything moved apart, or the answer would chase itself.
   function aimAt(x, y, own) {
-    var out = Layout.compute({ view: prefs.view, p: p, cur: cur, look: look, area: snap.area, ids: ids, wins: [] }), R = slots(out), n = -1
+    var out = layout(p, []), R = slots(out), n = -1
     if (prefs.view === "strip") { var b = out["p" + look]; if (inside({ x: b.x, y: b.y - headH, w: b.nw * b.k, h: b.nh * b.k + headH }, x, y)) return { over: look } }
     for (var i = 0; i < R.length; i++) {
       var r = R[i], e = ids[i] === own ? 0 : Math.min(18, r.w * 0.1)
-      if (y < r.y - headH || y > r.y + r.h) continue
-      if (x >= r.x + e && x <= r.x + r.w - e) return { over: ids[i] }
+      var level = y >= r.y - headH && y <= r.y + r.h
+      if (!level && !rowed) continue
+      if (level && x >= r.x + e && x <= r.x + r.w - e) return { over: ids[i] }
       if (n < 0 || x > r.x + r.w / 2) n = i
     }
     if (n < 0) return { over: -1, gap: { at: ids.length, by: ids.length - 1, after: true } }
@@ -315,6 +374,7 @@ Item {
         else { p = target; vel = 0 }
       }
     }
+    if (target === 1 && panStep(dt)) busy = true
     for (var k in off) {
       var f = off[k], alive = false
       for (var i = 0; i < keys.length; i++) {
@@ -355,7 +415,7 @@ Item {
     if (shown || !desktop) return
     var s = desktop.fullscreen ? null : desktop.snapshot()
     if (!s) { standby = false; return }
-    snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}
+    snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}; pan = middle(cur); panVel = 0
     names()
     compose()
     // Wait on the screen in use, so it is ready there and in nobody's way elsewhere.
@@ -368,8 +428,9 @@ Item {
     var s = desktop.snapshot()
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
+    pan = middle(cur); panVel = 0
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
-    superDown = false; clearing = 0; spent = null; risen = 0; gap = null; slotWas = null
+    superDown = false; clearing = 0; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
     sel = favourite(cur)
     revealed = false
@@ -430,6 +491,7 @@ Item {
     query = ""; ring = false; prefsOpen = false
     if (look !== cur) rebase(function() { look = cur })
     aim(0, speed)
+    if (snap && Object.keys(sent).length && !on(cur).length) { going = { ws: cur, id: "", from: 0, tries: 0 }; again.restart() }
   }
   // Where we are landing. Letting go of the keyboard can make Hyprland focus the
   // window we came from, and take its workspace back with it, most of all after
@@ -441,6 +503,9 @@ Item {
     else if (to.tries || to.ws !== snap.cur) desktop.focusWorkspace(to.ws)
     if (!to.tries) again.restart()
   }
+  // Where windows went from here. Emptying this workspace has the same effect when
+  // the overview is left: Hyprland would follow the last of them.
+  property var sent: ({})
   function goAgain() { if (going && target === 0 && !swiping && going.tries++ < 4) send(going) }
   Timer { id: again; interval: 60; onTriggered: root.goAgain() }
   function jump(ws, id) {
@@ -454,7 +519,8 @@ Item {
   }
   function pick(id) { var w = win(id); if (w) jump(w.ws, id) }
   function fresh() {
-    var n = desktop.freeWorkspace(cur)
+    var plan = Layout.insert(desktop.used().concat(ids), ids[ids.length - 1], Infinity, cur)
+    var n = plan && !plan.moves.length ? plan.at : desktop.freeWorkspace(cur)
     if (!n) return
     var a = snap.area, d = disp.plus, from = {}
     from["p" + n] = { x: d.x, y: d.y, k: d.nw / a.w, nw: a.w, nh: a.h, o: 1 }
@@ -588,7 +654,7 @@ Item {
     wins.forEach(function(w) { if (hit(w) || w.id === sel) r[w.id] = raw["w" + w.id] })
     if (!sel) { for (var first in r) { select(first); return } return }
     var to = Layout.nearest(r, sel, dx, dy)
-    if (to) select(to)
+    if (to) { select(to); reveal(win(to).ws) }
   }
   function search(text) {
     query = text
@@ -598,6 +664,7 @@ Item {
     if (!w) return
     if (prefs.view === "strip" && look !== w.ws) preview(w.ws)
     select(w.id)
+    reveal(w.ws)
   }
   function key(event) {
     var k = event.key, text = event.text
@@ -750,6 +817,11 @@ Item {
     h.vx += ((x - h.x) / dt - h.vx) * 0.5
     h.vy += ((y - h.y) / dt - h.vy) * 0.5
     h.t = now; h.x = x; h.y = y
+    retarget(h, x, y)
+    compose()
+    tick.start()
+  }
+  function retarget(h, x, y) {
     var aim = h.ws ? { over: slotAt(x, y) } : aimAt(x, y, h.from)
     if (aim.gap && !roomFor(h, aim.gap)) aim = { over: 0 }
     h.over = aim.over
@@ -757,11 +829,9 @@ Item {
     h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * (h.ws ? 1.04 : 1.35) : small * 1.04
     openGap(aim.gap || null)
     // Small enough to sit in the slot, so you see where it is going.
-    if (gap && inside({ x: raw.slot.x - 40, y: raw.slot.y - headH, w: raw.slot.nw + 80, h: raw.slot.nh + headH }, x, y)) h.want = Math.min(small, raw.slot.nw * 0.74 / h.nw, raw.slot.nh * 0.62 / h.nh)
+    if (gap && gap.at < ids.length && inside({ x: raw.slot.x - 40, y: raw.slot.y - headH, w: raw.slot.nw + 80, h: raw.slot.nh + headH }, x, y)) h.want = Math.min(small, raw.slot.nw * 0.74 / h.nw, raw.slot.nh * 0.62 / h.nh)
     held = h
     heldChanged()
-    compose()
-    tick.start()
   }
   function lift(x, y) {
     var h = held
@@ -788,6 +858,7 @@ Item {
     if (to === -1 && gap) { insert(h, gap, at); return }
     if (to > 0 && to !== h.from) {
       // Hold it where it was let go until Hyprland says where it landed.
+      sent[to] = true
       dropped = { id: h.id, ws: to, at: at }
       dropGiveUp.restart()
       desktop.moveWindow(h.id, to)
@@ -809,7 +880,12 @@ Item {
     var now = function(n) { return map[n] || n }
     var gone = h.from !== cur && on(h.from).length === 1 ? now(h.from) : 0
     ids.forEach(function(n) { if (map[n]) { from["p" + map[n]] = disp["p" + n] } })
+    if (g.at === ids.length) d = disp.plus
     from["p" + plan.at] = { x: d.x, y: d.y, k: Math.max(d.nw, 8) / a.w, nw: a.w, nh: a.h, o: 1 }
+    var moved = {}
+    for (var k in sent) moved[now(Number(k))] = true
+    moved[plan.at] = true
+    sent = moved
     dropped = { id: h.id, ws: plan.at, at: at }
     dropGiveUp.restart()
     rebase(function() {
@@ -963,7 +1039,7 @@ Item {
         // The new-workspace slot, and in the strip the gap the large one left.
         Rectangle {
           readonly property var b: root.box("plus")
-          readonly property bool hot: (!root.held && pointer.containsMouse && root.atPlus(pointer.mouseX, pointer.mouseY))
+          readonly property bool hot: (root.held && root.held.over === -1 && root.gap && root.gap.at === root.ids.length) || (!root.held && pointer.containsMouse && root.atPlus(pointer.mouseX, pointer.mouseY))
           z: 12
           x: b.x; y: b.y; width: b.w; height: b.h
           visible: opacity > 0
@@ -1197,7 +1273,12 @@ Item {
           property real lx: -1
           property real ly: -1
           cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.closeHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
-          onPressed: function(m) { root.press(m.x, m.y) }
+          onPressed: function(m) { root.panVel = 0; root.press(m.x, m.y) }
+          onWheel: function(e) {
+            var f = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0
+            var z = f && root.desktop && root.desktop.scrollFactor ? root.desktop.scrollFactor : 1
+            root.scroll((f ? e.pixelDelta.x : e.angleDelta.x) / z, (f ? e.pixelDelta.y : e.angleDelta.y) / z, f)
+          }
           onPositionChanged: function(m) {
             if (m.x === lx && m.y === ly) return
             var first = lx < 0

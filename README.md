@@ -4,7 +4,7 @@
 
 A live window overview for [Omarchy](https://omarchy.org). Swipe up with three fingers and your desktop lifts away under them, to show every window on every workspace. Click one and you are there.
 
-It is drawn in your own theme, font and wallpaper, and works with the keyboard too.
+Workspaces stand in one long row; scroll sideways to see more. It is drawn in your own theme, font and wallpaper, and works with the keyboard too.
 
 <p align="center">
   <img src="assets/demo.webp" alt="Swiping up, clicking a window, searching by typing, dragging a window to a new workspace, and the strip and spread views">
@@ -24,9 +24,10 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 | In the overview | |
 |---|---|
 | Click a window | go to it |
-| Drag a window | move it to another workspace. Between two, or anywhere else, it gets a new one there |
+| Drag a window | move it to another workspace. Between two, it gets a new one there; on the + or anywhere else, one at the end |
 | Drag a workspace | by the title bar that comes up when you point above it, or its wallpaper: swap it with another |
 | `Super + W` | close every window on the workspace under the pointer, as does × on its title bar |
+| Two fingers sideways | scroll the row |
 | Type | find a window, Enter goes to it |
 | Arrows, Enter | choose with the keyboard |
 | `1` to `9` | go to that workspace |
@@ -34,7 +35,7 @@ omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
 
 ## Make it yours
 
-**Preferences**, bottom right, has three views, following your fingers or snapping open, how far your fingers travel, and window names on or off.
+**Preferences**, bottom right, has four views, following your fingers or snapping open, how far your fingers travel, and window names on or off.
 
 | Grid | Strip | Spread |
 |---|---|---|

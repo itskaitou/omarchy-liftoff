@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,insert")
+const L = load("Layout.js", "compute,names,nearest,insert,row")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -75,4 +75,20 @@ test("a new workspace between others renumbers as few as it can", () => {
     for (const [a, b] of r.moves) { assert.ok(now.delete(a)); assert.ok(!now.has(b)); now.add(b) }
     assert.ok(!now.has(r.at) && r.at >= 1 && r.at <= 10); assert.equal([...now].filter(n => n < r.at).length, i)
   }
+})
+
+test("row: at rest the desktop is the desktop, however far it was scrolled", () => {
+  for (const pan of [0, 300, 900]) {
+    const o = at("row", 0, 5, { pan })
+    for (const w of wins.filter(w => w.ws === 5)) { near(o["w" + w.id].x, w.x, "x"); near(o["w" + w.id].y, 35 + w.y, "y"); near(o["w" + w.id].k, 1, "k") }
+  }
+})
+test("row: every end can be reached, and the + is as large as a workspace", () => {
+  const R = L.row(area, 4), a = at("row", 1, 5, { pan: 0 }), b = at("row", 1, 5, { pan: R.max })
+  assert.ok(R.max > 0 && a.p1.x >= 0); assert.ok(b.plus.x + b.plus.nw <= 1600)
+  near(a.plus.nw, a.p1.nw * a.p1.k, "width"); near(a.plus.nh, a.p1.nh * a.p1.k, "height"); near(a.plus.y, a.p1.y, "level")
+  assert.equal(L.row(area, 1).max, 0)
+})
+test("ten workspaces leave no room for a +", () => {
+  for (const view of ["row", "grid", "strip"]) assert.equal(L.compute({ view, p: 1, cur: 1, look: 1, area, ids: [...Array(10)].map((_, i) => i + 1), wins: [] }).plus.o, 0)
 })

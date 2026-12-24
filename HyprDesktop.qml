@@ -196,6 +196,18 @@ Item {
     }
   }
 
+  // The row should go along with the fingers, however slow scrolling is set.
+  property real scrollFactor: 1
+  Process {
+    running: true
+    command: ["hyprctl", "-j", "getoption", "input:touchpad:scroll_factor"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try { var n = JSON.parse(text).float; if (n >= 0.1 && n <= 5) root.scrollFactor = n } catch (e) {}
+      }
+    }
+  }
+
   // hl.dsp.global("liftoff:toggle"), for a key or a plain gesture.
   GlobalShortcut {
     appid: "liftoff"

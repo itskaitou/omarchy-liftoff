@@ -6,6 +6,7 @@
   "workspace": "Workspace %1",
   "prefs": "Preferences",
   "pref.view": "View",
+  "pref.view.row": "Row",
   "pref.view.grid": "Grid",
   "pref.view.strip": "Strip",
   "pref.view.spread": "Spread",
