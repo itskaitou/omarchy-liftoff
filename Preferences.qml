@@ -32,7 +32,7 @@ BorderSurface {
     }
     Repeater {
       model: [
-        { key: "view", values: ["row", "grid", "strip", "spread"] },
+        { key: "view", values: ["grid", "strip", "spread"] },
         { key: "swipe", values: ["follow", "snap"] },
         { key: "travel", values: ["short", "medium", "long"] },
         { key: "names", values: ["show", "hide"] }

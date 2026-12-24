@@ -105,14 +105,21 @@ Item {
   function target(id) {
     return /^(0x)?[0-9a-f]+$/i.test(id) ? "window = \"address:" + (id.indexOf("0x") === 0 ? id : "0x" + id) + "\"" : ""
   }
+  // Going somewhere here must not take the pointer along: it stays where it is.
+  function still(what) {
+    Hyprland.dispatch("function() local at, no, ws = hl.get_cursor_pos(), hl.get_config(\"cursor.no_warps\"), hl.get_config(\"cursor.warp_on_change_workspace\") "
+      + "hl.config({ cursor = { no_warps = true, warp_on_change_workspace = 0 } }) "
+      + "pcall(function() " + what.map(function(w) { return "hl.dispatch(" + w + ") " }).join("") + "end) "
+      + "hl.config({ cursor = { no_warps = no, warp_on_change_workspace = ws } }) "
+      + "local now = hl.get_cursor_pos() if at and now and (math.abs(at.x - now.x) > 1 or math.abs(at.y - now.y) > 1) then hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y })) end end")
+  }
   function focusWindow(id) {
     var t = target(id)
     if (!t) return
-    Hyprland.dispatch("hl.dsp.focus({ " + t + " })")
-    Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })")
+    still(["hl.dsp.focus({ " + t + " })", "hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })"])
   }
   function focusWorkspace(n) {
-    if (n > 0) Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })")
+    if (n > 0) still(["hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })"])
   }
   function moveWindow(id, n) {
     var t = target(id)
@@ -196,7 +203,7 @@ Item {
     }
   }
 
-  // The row should go along with the fingers, however slow scrolling is set.
+  // The grid should go along with the fingers, however slow scrolling is set.
   property real scrollFactor: 1
   Process {
     running: true

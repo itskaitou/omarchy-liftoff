@@ -64,7 +64,7 @@ Item {
     onAdapterUpdated: writeAdapter()
     JsonAdapter {
       id: stored
-      property string view: "row"
+      property string view: "grid"
       property string swipe: "follow"
       property string travel: "medium"
       property string names: "show"
@@ -72,7 +72,7 @@ Item {
   }
   // Hand-edited values that mean nothing fall back to the default.
   readonly property var prefs: ({
-    view: ["row", "grid", "strip", "spread"].indexOf(stored.view) !== -1 ? stored.view : "row",
+    view: ["grid", "strip", "spread"].indexOf(stored.view) !== -1 ? stored.view : "grid",
     swipe: stored.swipe === "snap" ? "snap" : "follow",
     travel: Motion.TRAVEL[stored.travel] ? stored.travel : "medium",
     names: stored.names === "hide" ? "hide" : "show"
@@ -149,26 +149,26 @@ Item {
   // ---- geometry
   function layout(at, wins) { return Layout.compute({ view: prefs.view, p: at, cur: cur, look: look, area: snap.area, ids: ids, wins: wins, pan: pan }) }
 
-  // ---- the row, scrolled sideways: along with two fingers, and on after them
+  // ---- the grid, when it is wider than the screen: scrolled sideways: along with two fingers, and on after them
   property real pan: 0
   property real panVel: 0      // px per second
   property real panStamp: 0
-  readonly property bool rowed: prefs.view === "row" && snap !== null
-  function rowOf() { return Layout.row(snap.area, ids.length) }
+  readonly property bool wide: prefs.view === "grid" && snap !== null
+  function gridOf() { return Layout.grid(snap.area, ids.length) }
   function middle(ws) {
     if (!snap) return 0
-    var R = rowOf()
-    return Math.max(0, Math.min(R.max, ids.indexOf(ws) * R.step + R.w / 2 - R.view / 2))
+    var R = gridOf()
+    return Math.max(0, Math.min(R.max, Layout.spot(R, Math.max(0, ids.indexOf(ws))).c * R.step + R.w / 2 - R.view / 2))
   }
   // Brings a workspace chosen with the keyboard into sight.
   function reveal(ws) {
-    if (!rowed || !ws) return
-    var R = rowOf(), x = ids.indexOf(ws) * R.step
+    if (!wide || !ws) return
+    var R = gridOf(), x = Layout.spot(R, Math.max(0, ids.indexOf(ws))).c * R.step
     if (x < pan || x + R.w > pan + R.view) { panVel = 0; rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
   }
   function scroll(dx, dy, fingers) {
-    if (!rowed || target !== 1 || swiping || prefsOpen) return
-    var R = rowOf(), by = -(Math.abs(dx) >= Math.abs(dy) ? dx : dy), now = Date.now()
+    if (!wide || target !== 1 || swiping || prefsOpen) return
+    var R = gridOf(), by = -(Math.abs(dx) >= Math.abs(dy) ? dx : dy), now = Date.now()
     if (!by || !R.max) return
     if (!fingers) { panVel += by * 4.5; panVel = Math.max(-6000, Math.min(6000, panVel)); panStamp = 0; tick.start(); return }
     var dt = Math.max(6, Math.min(40, now - panStamp)) / 1000
@@ -182,8 +182,8 @@ Item {
     tick.start()
   }
   function panStep(dt) {
-    if (!rowed) return false
-    var R = rowOf(), end = Math.max(0, Math.min(R.max, pan))
+    if (!wide) return false
+    var R = gridOf(), end = Math.max(0, Math.min(R.max, pan))
     if (held && held.moved && R.max) {
       // Holding something at the edge scrolls on.
       var l = held.x - snap.area.x, r = snap.area.x + snap.area.w - held.x, near = 80
@@ -270,15 +270,17 @@ Item {
   function aimAt(x, y, own) {
     var out = layout(p, []), R = slots(out), n = -1
     if (prefs.view === "strip") { var b = out["p" + look]; if (inside({ x: b.x, y: b.y - headH, w: b.nw * b.k, h: b.nh * b.k + headH }, x, y)) return { over: look } }
+    var end = { over: -1, gap: { at: ids.length, by: ids.length - 1, after: true } }, q = out.plus
+    if (q.o && inside({ x: q.x, y: q.y - headH, w: q.nw, h: q.nh + headH }, x, y)) return end
     for (var i = 0; i < R.length; i++) {
       var r = R[i], e = ids[i] === own ? 0 : Math.min(18, r.w * 0.1)
-      var level = y >= r.y - headH && y <= r.y + r.h
-      if (!level && !rowed) continue
-      if (level && x >= r.x + e && x <= r.x + r.w - e) return { over: ids[i] }
+      if (y < r.y - headH || y > r.y + r.h) continue
+      if (x >= r.x + e && x <= r.x + r.w - e) return { over: ids[i] }
       if (n < 0 || x > r.x + r.w / 2) n = i
     }
-    if (n < 0) return { over: -1, gap: { at: ids.length, by: ids.length - 1, after: true } }
+    if (n < 0) return end
     var after = x > R[n].x + R[n].w / 2
+    if (after && x > R[n].x + R[n].w + 60) return end // that is no longer between anything
     return { over: -1, gap: { at: after ? n + 1 : n, by: n, after: after } }
   }
   // What dropping there would do. Nothing, for a window already alone right there.
@@ -1275,9 +1277,12 @@ Item {
           cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.closeHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
           onPressed: function(m) { root.panVel = 0; root.press(m.x, m.y) }
           onWheel: function(e) {
-            var f = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0
-            var z = f && root.desktop && root.desktop.scrollFactor ? root.desktop.scrollFactor : 1
-            root.scroll((f ? e.pixelDelta.x : e.angleDelta.x) / z, (f ? e.pixelDelta.y : e.angleDelta.y) / z, f)
+            // Qt rounds a finger's small steps to 0 px, but not in angleDelta,
+            // which is 12 to a px. A wheel's steps there are larger than that.
+            var x = e.angleDelta.x, y = e.angleDelta.y
+            var f = e.pixelDelta.x !== 0 || e.pixelDelta.y !== 0 || Math.max(Math.abs(x), Math.abs(y)) < 14
+            var z = f ? 12 * (root.desktop && root.desktop.scrollFactor || 1) : 1
+            root.scroll(x / z, y / z, f)
           }
           onPositionChanged: function(m) {
             if (m.x === lx && m.y === ly) return

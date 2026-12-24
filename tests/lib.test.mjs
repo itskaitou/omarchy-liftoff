@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,insert,row")
+const L = load("Layout.js", "compute,names,nearest,insert,grid")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -77,18 +77,30 @@ test("a new workspace between others renumbers as few as it can", () => {
   }
 })
 
-test("row: at rest the desktop is the desktop, however far it was scrolled", () => {
-  for (const pan of [0, 300, 900]) {
-    const o = at("row", 0, 5, { pan })
+const many = n => [...Array(n)].map((_, i) => i + 1)
+test("grid: at rest the desktop is the desktop, however far it was scrolled", () => {
+  for (const pan of [0, 300]) {
+    const o = L.compute({ view: "grid", p: 0, cur: 5, look: 5, area, ids: many(9), wins, pan })
     for (const w of wins.filter(w => w.ws === 5)) { near(o["w" + w.id].x, w.x, "x"); near(o["w" + w.id].y, 35 + w.y, "y"); near(o["w" + w.id].k, 1, "k") }
   }
 })
-test("row: every end can be reached, and the + is as large as a workspace", () => {
-  const R = L.row(area, 4), a = at("row", 1, 5, { pan: 0 }), b = at("row", 1, 5, { pan: R.max })
-  assert.ok(R.max > 0 && a.p1.x >= 0); assert.ok(b.plus.x + b.plus.nw <= 1600)
-  near(a.plus.nw, a.p1.nw * a.p1.k, "width"); near(a.plus.nh, a.p1.nh * a.p1.k, "height"); near(a.plus.y, a.p1.y, "level")
-  assert.equal(L.row(area, 1).max, 0)
+test("grid: two rows at most, scrolled only when it does not fit, and every end in reach", () => {
+  for (const area of [{ x: 0, y: 35, w: 1600, h: 1005 }, { x: 0, y: 26, w: 3440, h: 1414 }, { x: 0, y: 26, w: 1080, h: 1894 }]) for (let n = 1; n <= 10; n++) {
+    const G = L.grid(area, n), at = pan => L.compute({ view: "grid", p: 1, cur: 1, look: 1, area, ids: many(n), wins: [], pan }), a = at(0), b = at(G.max)
+    const all = o => Object.entries(o).filter(([k, r]) => k !== "ghost" && r.o).map(([, r]) => r)
+    assert.ok(new Set(all(a).map(r => Math.round(r.y))).size <= 2, "rows"); assert.equal(G.max > 0, G.cols > 3, `${n} scroll`)
+    assert.ok(Math.min(...all(a).map(r => r.x)) >= area.x); assert.ok(Math.max(...all(b).map(r => r.x + r.nw * r.k)) <= area.x + area.w + .01)
+    for (const r of all(a)) assert.ok(r.y >= area.y + 25 && r.y + r.nh * r.k <= area.y + area.h - 60, `${n} height`)
+    if (n < 10) { near(a.plus.nw, a.p1.nw * a.p1.k, "width"); near(a.plus.nh, a.p1.nh * a.p1.k, "height") }
+  }
+})
+test("grid: the first six are all in sight, and stay put as more come", () => {
+  const at = n => L.compute({ view: "grid", p: 1, cur: 1, look: 1, area, ids: many(n), wins: [], pan: 0 })
+  const six = at(6), ten = at(10)
+  for (let i = 1; i <= 6; i++) { near(six["p" + i].x, ten["p" + i].x, "x"); near(six["p" + i].y, ten["p" + i].y, "y"); assert.ok(six["p" + i].x + six["p" + i].nw * six["p" + i].k < 1600) }
+  assert.ok(six.plus.x < 1600 && six.plus.x + six.plus.nw > 1600, "the + peeks in")
+  near(ten.p7.y, ten.p1.y, "7 is top"); near(ten.p10.y, ten.p4.y, "10 is bottom")
 })
 test("ten workspaces leave no room for a +", () => {
-  for (const view of ["row", "grid", "strip"]) assert.equal(L.compute({ view, p: 1, cur: 1, look: 1, area, ids: [...Array(10)].map((_, i) => i + 1), wins: [] }).plus.o, 0)
+  for (const view of ["grid", "strip"]) assert.equal(L.compute({ view, p: 1, cur: 1, look: 1, area, ids: [...Array(10)].map((_, i) => i + 1), wins: [] }).plus.o, 0)
 })
