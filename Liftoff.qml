@@ -138,6 +138,7 @@ Item {
     function onToggled() { root.toggle() }
     function onRested() { root.prepare() }
     function onClear() { root.clear() }
+    function onFocused(id) { root.keep(id) }
     function onGrab(down) { if (!down) root.lift(pointer.mouseX, pointer.mouseY); else if (pointer.containsMouse) root.press(pointer.mouseX, pointer.mouseY) }
     function onSwipe(kind, a, b) {
       if (kind === "begin") root.swipeBegin()
@@ -281,6 +282,14 @@ Item {
     if (n < 0) return end
     var after = x > R[n].x + R[n].w / 2
     if (after && x > R[n].x + R[n].w + 60) return end // that is no longer between anything
+    if (after) {
+      // Beside a new column the next one along is not the next in number: go by
+      // the one to the right, so it ends up where the gap opened.
+      var next = -1
+      for (var j = 0; j < R.length; j++) if (Math.abs(R[j].y - R[n].y) < 4 && R[j].x > R[n].x && (next < 0 || R[j].x < R[next].x)) next = j
+      if (next > n + 1) { n = next; after = false }
+      else if (next < 0 && q.o && Math.abs(q.y - R[n].y) < 4) return end
+    }
     return { over: -1, gap: { at: after ? n + 1 : n, by: n, after: after } }
   }
   // What dropping there would do. Nothing, for a window already alone right there.
@@ -503,11 +512,22 @@ Item {
     going = to
     if (to.id) desktop.focusWindow(to.id)
     else if (to.tries || to.ws !== snap.cur) desktop.focusWorkspace(to.ws)
-    if (!to.tries) again.restart()
+    if (to.tries) return
+    chosen = to.id ? { id: to.id, until: Date.now() + 700, tries: 0 } : null
+    again.restart()
   }
   // Where windows went from here. Emptying this workspace has the same effect when
   // the overview is left: Hyprland would follow the last of them.
   property var sent: ({})
+  // The pointer stays where it is, and Hyprland focuses what is under it once the
+  // overview lets go. For that moment the window that was picked goes first.
+  property var chosen: null
+  function keep(id) {
+    if (!chosen || !id || id === chosen.id.replace(/^0x/, "")) return
+    if (target === 1 || swiping || Date.now() > chosen.until || chosen.tries++ > 5) { chosen = null; return }
+    var c = chosen
+    Qt.callLater(function() { if (chosen === c) desktop.focusWindow(c.id) })
+  }
   function goAgain() { if (going && target === 0 && !swiping && going.tries++ < 4) send(going) }
   Timer { id: again; interval: 60; onTriggered: root.goAgain() }
   function jump(ws, id) {

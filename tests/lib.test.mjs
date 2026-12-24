@@ -99,7 +99,8 @@ test("grid: the first six are all in sight, and stay put as more come", () => {
   const six = at(6), ten = at(10)
   for (let i = 1; i <= 6; i++) { near(six["p" + i].x, ten["p" + i].x, "x"); near(six["p" + i].y, ten["p" + i].y, "y"); assert.ok(six["p" + i].x + six["p" + i].nw * six["p" + i].k < 1600) }
   assert.ok(six.plus.x < 1600 && six.plus.x + six.plus.nw > 1600, "the + peeks in")
-  near(ten.p7.y, ten.p1.y, "7 is top"); near(ten.p10.y, ten.p4.y, "10 is bottom")
+  near(ten.p7.y, ten.p1.y, "7 is top"); near(ten.p8.y, ten.p4.y, "8 is under it"); near(ten.p8.x, ten.p7.x, "8 is under it")
+  const seven = at(7); near(seven.plus.x, seven.p7.x, "the + is under 7"); near(seven.plus.y, seven.p4.y, "the + is under 7")
 })
 test("ten workspaces leave no room for a +", () => {
   for (const view of ["grid", "strip"]) assert.equal(L.compute({ view, p: 1, cur: 1, look: 1, area, ids: [...Array(10)].map((_, i) => i + 1), wins: [] }).plus.o, 0)
