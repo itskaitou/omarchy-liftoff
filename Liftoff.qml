@@ -1250,17 +1250,6 @@ Item {
           mipmap: true
           onStatusChanged: root.maybeReveal()
         }
-        MultiEffect {
-          anchors.fill: parent
-          source: backdrop
-          autoPaddingEnabled: false
-          blurEnabled: true
-          blur: 1
-          blurMax: 48
-          visible: opacity > 0
-          opacity: Math.min(1, Math.max(0, root.p) * 1.5)
-        }
-        Rectangle { anchors.fill: parent; color: Qt.alpha(Commons.Color.background, 0.58); opacity: Math.max(0, Math.min(1, root.p)) }
 
         Repeater {
           model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids }
@@ -1463,7 +1452,8 @@ Item {
 
             Rectangle {
               width: Math.max(Style.space(19), num.implicitWidth + 8); height: Style.space(19)
-              color: head.here ? Commons.Color.foreground : "transparent"
+              radius: head.here ? 0 : Style.cornerRadius
+              color: head.here ? Commons.Color.foreground : Qt.alpha(Commons.Color.background, 0.86) // it lies on the wallpaper
               opacity: 1 - head.up
               Text {
                 id: num
@@ -1652,7 +1642,15 @@ Item {
           radius: Style.cornerRadius
           color: root.query ? Commons.Color.menu.background : "transparent"
           borderSpec: root.query ? Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2))) : Border.none()
+          Rectangle {
+            visible: root.query === ""
+            anchors.centerIn: parent
+            width: hint.implicitWidth + 20; height: Style.space(26)
+            radius: Style.cornerRadius
+            color: Qt.alpha(Commons.Color.background, 0.86)
+          }
           Text {
+            id: hint
             visible: root.query === ""
             anchors.centerIn: parent
             textFormat: Text.PlainText
