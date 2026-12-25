@@ -572,9 +572,16 @@ def cwd(pid, table, kids, shared):
                 queue.append(c)
     if shared or len(shells) > 1:
         return None  # one process for several windows or tabs: no telling which
+    def under(root, target):
+        p = target
+        while p > 0 and p in table:
+            if p == root:
+                return True
+            p = table[p][0]
+        return False
     if shells:
         front = table[shells[0]][2]
-        return (at(front) if front > 0 else None) or at(shells[0])
+        return (at(front) if front > 0 and under(shells[0], front) else None) or at(shells[0])
     return at(pid)
 
 
