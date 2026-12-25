@@ -1,9 +1,10 @@
 {
   "name": "Liftoff",
-  "find.hint": "Type to find a window",
+  "find.hint": "Type to find a window or workspace",
   "find.go": "enter to go",
-  "find.none": "no matching window",
+  "find.none": "nothing by that name",
   "workspace": "Workspace %1",
+  "name.hint": "Name this workspace",
   "prefs": "Preferences",
   "pref.view": "View",
   "pref.view.grid": "Grid",

@@ -1,0 +1,943 @@
+#!/usr/bin/env python3
+"""liftoff: see, name and arrange Omarchy workspaces from the command line.
+
+Python's standard library and hyprctl, nothing else. Workspace names live in the
+file the overview watches (lib/Names.js has the same rules), so what is named here
+shows there at once, and Hyprland's own workspace names are left alone.
+"""
+import contextlib
+import difflib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state", "omarchy")
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or HOME + "/.config", "omarchy")
+NAMES = os.path.join(STATE, "liftoff-workspaces.json")
+UNDO = os.path.join(STATE, "liftoff-undo.json")
+RULES = os.path.join(CONFIG, "liftoff-tidy.md")
+LONGEST = 40
+SIDES = {"left": "l", "right": "r", "top": "u", "bottom": "d", "l": "l", "r": "r", "u": "u", "d": "d", "up": "u", "down": "d"}
+SAID = {"l": "left", "r": "right", "u": "top", "d": "bottom"}
+
+
+class Oops(Exception):
+    """Something to tell the user; code 2 is a mistake in the command itself."""
+
+    def __init__(self, text, code=1):
+        super().__init__(text)
+        self.code = code
+
+
+# ---- help
+
+HELP = """liftoff: see, name and arrange your workspaces
+
+Observe
+  liftoff state [--json]                  every monitor, workspace and window
+  liftoff focus <ws|name|window>          go there: liftoff focus Trading
+  liftoff toggle                          open or close the overview
+
+Name
+  liftoff name 1 "Trading"                name a workspace
+  liftoff name --current "Trading"        the one in front
+  liftoff name 1 --clear                  take the name away
+  liftoff name --batch 1=Trading 2=Comms  several at once
+
+Arrange
+  liftoff move <window> <ws>              move a window; you stay where you are
+  liftoff move <window> <ws> --beside <window> --side left
+  liftoff swap 2 5                        two workspaces trade numbers, names too
+  liftoff compact [--dry-run]             close the gaps: 1, 4, 7 become 1, 2, 3
+
+Tidy & Undo
+  liftoff tidy context --json             all an agent needs to plan a tidy
+  liftoff tidy rules                      how you like things arranged
+  liftoff apply [--dry-run] plan.json     moves and names in one go (- is stdin)
+  liftoff undo [--dry-run]                take back the last apply, compact or swap
+
+<ws> is a number or a name, <window> an address from `liftoff state`, or part of a
+title or app that only one window has. --json works with everything.
+More, with examples: liftoff help <command>"""
+
+SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "swaps": {
+            "description": "Done first. Pairs of workspaces that trade numbers, windows, layout and names included. A free number is fine.",
+            "type": "array",
+            "items": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 2, "maxItems": 2},
+        },
+        "moves": {
+            "description": "Done next, in order. Workspace numbers are those after the swaps.",
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["window", "workspace"],
+                "properties": {
+                    "window": {"type": "string", "description": "address from `liftoff state --json`"},
+                    "workspace": {"type": "integer", "minimum": 1},
+                    "beside": {"type": "string", "description": "address of a tile on that workspace to share the space of"},
+                    "side": {"enum": ["left", "right", "top", "bottom"], "description": "of that tile; right if left out"},
+                },
+            },
+        },
+        "names": {
+            "description": "Done last. Workspace number to name (40 characters at most), or null to clear. Those left out keep theirs. A workspace that ends up empty loses its name.",
+            "type": "object",
+            "additionalProperties": {"type": ["string", "null"], "maxLength": LONGEST},
+        },
+    },
+}
+EXAMPLE = {
+    "moves": [
+        {"window": "0x55d0c0ffee10", "workspace": 1},
+        {"window": "0x55d0c0ffee20", "workspace": 1, "beside": "0x55d0c0ffee10", "side": "right"},
+    ],
+    "names": {"1": "Trading", "2": None},
+}
+
+TOPICS = {
+    "help": "liftoff help [command]\n\nThe overview of commands, or all about one of them.",
+    "state": """liftoff state [--json]
+
+Every monitor, workspace and window. Windows in the scratchpad are left out.
+
+  liftoff state
+  liftoff state --json | jq '.workspaces[] | {id, name, windows}'
+
+JSON:
+  monitors[]    name, focused, active_workspace, width, height, scale
+  workspaces[]  id, monitor, slot (1 to 10 on its monitor), name or null, active, windows (how many)
+  windows[]     address, class, title, workspace, monitor, x, y, width, height, floating, fullscreen,
+                focused, pid, cwd (where a terminal is, when that can be told, or null),
+                group (addresses of the tabs it shares a place with; they move together)
+  tiles_beside  whether --beside can work: the Hyprland plugin is loaded""",
+    "name": """liftoff name <ws> "<name>"
+liftoff name <ws> --clear
+liftoff name <ws>                       print it
+liftoff name --current "<name>"
+liftoff name --batch 1=Trading 2=Comms  an empty value clears
+liftoff name --stdin                    JSON: {"1": "Trading", "2": null}
+
+A name shows in the overview at once. It stays with its workspace when that is
+moved, and goes when its last window does. 40 characters at most.
+
+  liftoff name 3 "Client work"
+  liftoff name --batch 1=Trading "2=Client work" 3=""
+  echo '{"1": "Trading"}' | liftoff name --stdin""",
+    "move": """liftoff move <window> <ws> [--beside <window> [--side left|right|top|bottom]] [--dry-run]
+
+Moves a window. You, the keyboard and the pointer stay where you are. With --beside it
+takes that half of the other tile (right, unless you say): that needs Liftoff's Hyprland
+plugin and the dwindle layout, and otherwise the window goes where Hyprland puts it.
+
+  liftoff move 0x55d0c0ffee10 3
+  liftoff move active 3                 the window with the keyboard
+  liftoff move spotify Music
+  liftoff move 0x55d0c0ffee10 3 --beside 0x55d0c0ffee20 --side left""",
+    "swap": """liftoff swap <ws> <ws> [--dry-run]
+
+Two workspaces trade numbers, with all that is on them, as it was arranged, and their
+names. If one number is free, the other simply takes it. `liftoff undo` takes it back.
+
+  liftoff swap 2 5
+  liftoff swap Trading 1""",
+    "focus": """liftoff focus <ws|name|window>
+
+Goes to a workspace by number or name, whole or in part, or to a window. The pointer stays.
+
+  liftoff focus 3
+  liftoff focus trad
+  liftoff focus 0x55d0c0ffee10""",
+    "compact": """liftoff compact [--monitor NAME] [--dry-run]
+
+Closes the gaps in the numbers: 1, 4, 7 become 1, 2, 3, in the same order and with their
+names, on every monitor or just one. `liftoff undo` takes it back.
+
+  liftoff compact --dry-run
+  liftoff compact --monitor eDP-1""",
+    "apply": """liftoff apply [--dry-run] [plan.json | -]
+
+Does a whole plan in one go: swaps, then moves, then names. Without a file it is read from
+stdin. The plan is checked before anything happens, and what was where is kept first, so
+`liftoff undo` can bring it back. --dry-run only says what would change.
+
+  liftoff apply --dry-run plan.json
+  echo '{"names": {"1": "Trading"}}' | liftoff apply
+
+Example:
+""" + json.dumps(EXAMPLE, indent=2) + """
+
+JSON Schema:
+""" + json.dumps(SCHEMA, indent=2),
+    "undo": """liftoff undo [--dry-run]
+
+Puts every window back on the workspace it was on before the last apply, compact or swap,
+and the names back as they were. Windows opened since stay where they are. Where tiles sat
+within a workspace is not kept. It goes back one step, and not across a logout.""",
+    "tidy": """liftoff tidy context [--json]   the desktop, your rules, your naming style and the plan format
+liftoff tidy rules              your rules: """ + RULES.replace(HOME, "~") + """
+
+Tidying is for an agent to do: it reads the context, plans, and runs `liftoff apply`.
+
+JSON of `tidy context`:
+  state         as `liftoff state --json`
+  rules         path, exists, text or null
+  recent_names  names typed in the overview lately, newest first
+  plan_schema, plan_example  what `liftoff apply` takes""",
+    "toggle": """liftoff toggle
+
+Opens or closes the overview. For a key of your own, in ~/.config/hypr/bindings.lua:
+  o.bind("SUPER + D", "Liftoff", hl.dsp.global("liftoff:toggle"))""",
+}
+ALIASES = {
+    "rename": "name", "title": "name", "label": "name", "ls": "state", "list": "state", "status": "state", "windows": "state",
+    "workspaces": "state", "go": "focus", "goto": "focus", "jump": "focus", "mv": "move", "pack": "compact", "open": "toggle",
+    "close": "toggle", "show": "toggle", "context": "tidy", "rules": "tidy", "revert": "undo", "rm-name": "name", "unname": "name",
+    "clear-name": "name",
+}
+NO_RULES = "No tidy rules yet: {}\nAn agent can draft them with you, from `liftoff tidy context`. Things to say there: which\napp or project belongs where, how many windows per workspace, how to name, what to leave alone."
+
+
+# ---- Hyprland
+
+def hypr(*args):
+    try:
+        r = subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=10)
+    except FileNotFoundError:
+        raise Oops("hyprctl is not here: this needs Hyprland.") from None
+    except subprocess.TimeoutExpired:
+        raise Oops("Hyprland did not answer.") from None
+    return r.stdout.strip() or r.stderr.strip()
+
+
+def ask(what):
+    out = hypr("-j", what)
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise Oops("Hyprland did not answer: " + (out.splitlines() or ["nothing"])[0]) from None
+
+
+def session():
+    """Which Hyprland this is about. Without the variable, as in an agent's shell, the only one there is."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        running = ask("instances")
+        if len(running) != 1:
+            raise Oops("Hyprland is not running." if not running else "More than one Hyprland is running: set HYPRLAND_INSTANCE_SIGNATURE.")
+        os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = running[0]["instance"]
+    return os.environ["HYPRLAND_INSTANCE_SIGNATURE"]
+
+
+def dispatch(lua):
+    out = hypr("dispatch", lua)
+    if out != "ok":
+        raise Oops("Hyprland refused: " + out)
+
+
+def still(body):
+    """As the overview does it: the pointer is not taken along."""
+    return ("function() local at, no, ws, mr = hl.get_cursor_pos(), hl.get_config(\"cursor.no_warps\"), hl.get_config(\"cursor.warp_on_change_workspace\"), hl.get_config(\"input.mouse_refocus\") "
+            "hl.config({ input = { mouse_refocus = false }, cursor = { no_warps = true, warp_on_change_workspace = 0 } }) "
+            "local fine, why = pcall(function() " + body + " end) "
+            "hl.config({ input = { mouse_refocus = mr }, cursor = { no_warps = no, warp_on_change_workspace = ws } }) "
+            "local now = hl.get_cursor_pos() if at and now and (math.abs(at.x - now.x) > 1 or math.abs(at.y - now.y) > 1) then hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y })) end "
+            "if not fine then error(why) end end")
+
+
+def renumber_lua(a, b):
+    return f'hl.dispatch(hl.dsp.workspace.change_id({{ workspace = "{a}", id = {b} }})) '
+
+
+def move_lua(window, ws, beside=None, side=None):
+    s = f'hl.dispatch(hl.dsp.window.move({{ workspace = "{ws}", follow = false, window = "address:{window}" }})) '
+    if beside:
+        s += ('do local p, key = hl.plugin and hl.plugin.liftoff, "dwindle.use_active_for_splits" local off = hl.get_config(key) == false '
+              "if off then hl.config({ dwindle = { use_active_for_splits = true } }) end "
+              f'if p and p.place then pcall(p.place, "{window[2:]}", "{beside[2:]}", "{side}") end '
+              "if off then hl.config({ dwindle = { use_active_for_splits = false } }) end end ")
+    return s
+
+
+class Desk:
+    """What is where, right now."""
+
+    def __init__(self):
+        self.session = session()
+        self.monitors = ask("monitors")
+        self.exist = {w["id"]: w["monitor"] for w in ask("workspaces") if w["id"] > 0}
+        self.windows = {}
+        self.look()
+        self.active = {m["name"]: m["activeWorkspace"]["id"] for m in self.monitors}
+        for m, n in self.active.items():
+            if n > 0:
+                self.exist.setdefault(n, m)
+        self.current = next((m["activeWorkspace"]["id"] for m in self.monitors if m["focused"]), 0)
+
+    def look(self):
+        self.windows = {c["address"]: c for c in ask("clients") if c.get("mapped", True) and c["workspace"]["id"] > 0}
+        return {a: c["workspace"]["id"] for a, c in self.windows.items()}
+
+    def owner(self, n):
+        """The monitor a number belongs to: Omarchy gives each its own ten."""
+        if n in self.exist:
+            return self.exist[n]
+        return next((m for m, a in self.active.items() if a > 0 and (a - 1) // 10 == (n - 1) // 10), None)
+
+    def window(self, spec):
+        """By address, or by part of a title or class that fits just one."""
+        if spec == "active":
+            found = [a for a, c in self.windows.items() if c.get("focusHistoryID") == 0]
+        elif re.fullmatch(r"(0x)?[0-9a-fA-F]{6,}", spec):
+            address = "0x" + spec.lower().removeprefix("0x")
+            found = [address] if address in self.windows else []
+        else:
+            low = spec.lower()
+            found = [a for a, c in self.windows.items() if low == c["class"].lower()] or [a for a, c in self.windows.items() if low in (c["class"] + "\n" + c["title"]).lower()]
+        if not found:
+            raise Oops(f"No window is \"{spec}\". `liftoff state` lists them.")
+        if len(found) > 1:
+            raise Oops(f"\"{spec}\" fits {len(found)} windows, use an address:\n" + "\n".join("  " + self.say(a) for a in found))
+        return found[0]
+
+    def say(self, address):
+        c = self.windows.get(address)
+        return f"{address}  {c['class'] or '?'}  {short(c['title'])}" if c else address
+
+
+def workspace(spec, names, need=True):
+    """A number, or a name, whole or in part."""
+    s = str(spec).strip()
+    if re.fullmatch(r"[0-9]+", s):
+        if not 0 < int(s) < 9000:
+            raise Oops(f"There is no workspace {s}.", 2)
+        return int(s)
+    low = clean(s).lower()
+    found = [n for n, name in names.items() if name.lower() == low] or [n for n, name in names.items() if low and low in name.lower()]
+    if len(found) == 1:
+        return found[0]
+    if len(found) > 1:
+        raise Oops(f"\"{s}\" fits more than one workspace: " + ", ".join(f"{n} {names[n]}" for n in sorted(found)))
+    if not need:
+        return None
+    raise Oops(f"No workspace is called \"{s}\"." + (" There are: " + ", ".join(f"{n} {name}" for n, name in sorted(names.items())) if names else " None has a name yet."))
+
+
+# ---- names and files
+
+def clean(name):
+    return re.sub(r"[\s\x00-\x1f\x7f]+", " ", str(name or "")).strip()
+
+
+def check_name(name):
+    if name is not None and not isinstance(name, str):
+        raise Oops(f"A name is text, not {json.dumps(name)}.", 2)
+    n = clean(name)
+    if len(n) > LONGEST:
+        raise Oops(f"\"{n}\" is {len(n)} characters long, a name can be {LONGEST}.", 2)
+    return n
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write(path, data):
+    """Whole or not at all: the overview is watching."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".liftoff-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def read_names(desk):
+    """Those of workspaces there are: a name does not outlive its workspace, nor a session."""
+    d = read(NAMES)
+    if d.get("session") != desk.session or not isinstance(d.get("names"), dict):
+        return {}
+    named = {int(k): clean(v)[:LONGEST] for k, v in d["names"].items() if re.fullmatch(r"[1-9][0-9]*", k) and isinstance(v, str) and clean(v)}
+    return {n: v for n, v in named.items() if n in desk.exist}
+
+
+def recent_names():
+    r = read(NAMES).get("recent")
+    return [n for n in r if isinstance(n, str)] if isinstance(r, list) else []
+
+
+def write_names(desk, names):
+    write(NAMES, {"version": 1, "session": desk.session, "names": {str(n): names[n] for n in sorted(names)}, "recent": recent_names()})
+
+
+@contextlib.contextmanager
+def alone():
+    """One liftoff at a time changes things."""
+    with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"liftoff-cli-{os.getuid()}.lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+# ---- changing things
+
+class Change:
+    """Works out all that a set of changes comes to, before any of it happens."""
+
+    def __init__(self, desk, names, swaps=(), moves=(), rename=None, restore=None):
+        self.desk, self.old = desk, names
+        self.swaps, self.moves, self.lua = [], [], []
+        at = {a: c["workspace"]["id"] for a, c in desk.windows.items()}
+        exist, active, named = dict(desk.exist), set(desk.active.values()), dict(names)
+
+        for a, b in swaps:
+            if a == b or (a not in exist and b not in exist):
+                continue
+            if a not in exist:
+                a, b = b, a
+            if desk.owner(b) not in (None, desk.owner(a)):
+                raise Oops(f"Workspaces {a} and {b} are on different monitors.")
+            if b in exist:
+                spare = 9000
+                while spare in exist:
+                    spare += 1
+                self.lua += [renumber_lua(a, spare), renumber_lua(b, a), renumber_lua(spare, b)]
+            else:
+                self.lua.append(renumber_lua(a, b))
+            self.swaps.append({"from": a, "to": b, "traded": b in exist, "name": named.get(a), "other_name": named.get(b)})
+            other = {a: b, b: a}
+            at = {w: other.get(n, n) for w, n in at.items()}
+            exist = {other.get(n, n): m for n, m in exist.items()}
+            active = {other.get(n, n) for n in active}
+            named = {other.get(n, n): v for n, v in named.items()}
+
+        had = set(at.values())
+        for m in moves:
+            w, n, beside, side = m["window"], m["workspace"], m.get("beside"), m.get("side")
+            if beside:
+                if beside == w:
+                    raise Oops(f"A window cannot go beside itself: {w}", 2)
+                if at[beside] != n:
+                    raise Oops(f"{beside} is on workspace {at[beside]}, not {n}, so nothing can go beside it there.")
+            if at[w] == n and not beside:
+                continue
+            self.moves.append({"window": w, "title": desk.windows[w]["title"], "class": desk.windows[w]["class"], "from": at[w], "to": n, "beside": beside, "side": SAID[side] if beside else None})
+            self.lua.append(move_lua(w, n, beside, side))
+            if n not in exist: # it comes to be where the window was, which may not be the monitor it belongs to
+                here = exist.get(at[w])
+                exist[n] = desk.owner(n) or here
+                if exist[n] != here:
+                    self.lua.append(f'hl.dispatch(hl.dsp.workspace.move({{ workspace = "{n}", monitor = "{exist[n]}" }})) ')
+            for tab in {w, *desk.windows[w].get("grouped", [])}:  # a group stays together
+                at[tab] = n
+        now = set(at.values())
+        kept = {n: v for n, v in named.items() if n in now or n not in had}
+
+        if restore is not None:
+            kept = {n: v for n, v in restore.items() if n in now or n in active}
+        for n, name in (rename or {}).items():
+            if not name:
+                kept.pop(n, None)
+            elif n in now or n in active:
+                kept[n] = name
+            else:
+                raise Oops(f"Workspace {n} is empty. A name lasts as long as the windows there: move one first.")
+        self.at, self.names = at, kept
+        self.renames = [{"workspace": n, "from": named.get(n), "to": kept.get(n)} for n in sorted({*named, *kept}) if named.get(n) != kept.get(n)]
+
+    def __bool__(self):
+        return bool(self.lua or self.renames)
+
+    def result(self, **more):
+        return {"ok": True, "changed": bool(self), "swaps": self.swaps, "moves": self.moves, "names": self.renames, **more}
+
+    def lines(self):
+        out = []
+        label = lambda n, name: f"{n} {name}" if name else str(n)
+        for s in self.swaps:
+            out.append(f"  workspace {label(s['from'], s['name'])} " + (f"trades places with {label(s['to'], s['other_name'])}" if s["traded"] else f"becomes {s['to']}"))
+        for m in self.moves:
+            beside = f", {m['side']} of {m['beside']}" if m["beside"] else ""
+            missed = " (not beside it: needs the Hyprland plugin and tiles)" if m.get("placed") is False else ""
+            out.append(f"  {m['class'] or '?'} \"{short(m['title'])}\"  {m['from']} -> {m['to']}{beside}{missed}")
+        for r in self.renames:
+            out.append(f"  workspace {r['workspace']} " + (f"is called {r['to']}" if r["to"] else "loses its name") + (f" (was {r['from']})" if r["from"] else ""))
+        return out
+
+    def do(self, keep=None):
+        """keep: what to call it in the undo file, or None to leave that alone."""
+        if keep:
+            write(UNDO, {"version": 1, "session": self.desk.session, "what": keep, "time": int(time.time()),
+                         "windows": {a: c["workspace"]["id"] for a, c in self.desk.windows.items()},
+                         "names": {str(n): v for n, v in self.old.items()}, "swaps": [[s["from"], s["to"]] for s in self.swaps]})
+        if self.lua:
+            dispatch(still("".join(self.lua)))
+            until = time.monotonic() + 0.4
+            while True:
+                there = self.desk.look()
+                astray = [a for a, n in self.at.items() if there.get(a, n) != n]  # one that closed meanwhile is not
+                if not astray or time.monotonic() > until:
+                    break
+                time.sleep(0.02)
+            for m in self.moves:
+                if m["beside"]:
+                    m["placed"] = self.beside(m)
+            if astray:
+                if not self.swaps:
+                    write_names(self.desk, self.names)
+                raise Oops("Hyprland did not move everything. Still elsewhere:\n" + "\n".join("  " + self.desk.say(a) for a in astray)
+                           + ("\nThe names were left as they were." if self.swaps else "") + ("\n`liftoff undo` goes back." if keep else ""))
+        if self.names != self.old:
+            write_names(self.desk, self.names)
+
+    def beside(self, m):
+        w, o = self.desk.windows.get(m["window"]), self.desk.windows.get(m["beside"])
+        if not w or not o or w["floating"] or o["floating"]:
+            return False
+        i = 0 if m["side"] in ("left", "right") else 1
+        first, then = (w, o) if m["side"] in ("left", "top") else (o, w)
+        return first["at"][i] + first["size"][i] <= then["at"][i] + 1 and abs(w["at"][1 - i] - o["at"][1 - i]) < 4
+
+
+def carry_out(change, o, keep=None, what="Done."):
+    if not o["dry-run"] and change:
+        change.do(keep)
+    if o["json"]:
+        show(change.result(dry_run=o["dry-run"]))
+    elif not change:
+        print("Nothing to change.")
+    else:
+        print("\n".join([("Would change:" if o["dry-run"] else what), *change.lines()]))
+        if keep and not o["dry-run"]:
+            print("`liftoff undo` takes it back.")
+
+
+# ---- commands
+
+def short(title, n=60):
+    t = clean(title)
+    return t if len(t) <= n else t[:n - 1] + "…"
+
+
+def show(data):
+    print(json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def processes():
+    """pid -> (parent, name, the process group in front on its terminal)"""
+    out = {}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat", encoding="utf-8", errors="replace") as f:
+                    s = f.read()
+            except OSError:
+                continue
+            name, rest = s[s.index("(") + 1:s.rindex(")")], s[s.rindex(")") + 2:].split()
+            out[int(d)] = (int(rest[1]), name, int(rest[5]))
+    return out
+
+
+def cwd(pid, table, kids, shared):
+    """Where a window is working: for a terminal, where the shell in it is, or what runs in that."""
+    def at(p):
+        try:
+            return os.readlink(f"/proc/{p}/cwd")
+        except OSError:
+            return None
+    shells, queue = [], [pid]
+    while queue:
+        for c in kids.get(queue.pop(0), []):
+            if table[c][1].lstrip("-") in ("bash", "zsh", "fish", "sh", "dash", "nu", "ksh", "elvish", "xonsh"):
+                shells.append(c)
+            else:
+                queue.append(c)
+    if shared or len(shells) > 1:
+        return None  # one process for several windows or tabs: no telling which
+    if shells:
+        front = table[shells[0]][2]
+        return (at(front) if front > 0 else None) or at(shells[0])
+    return at(pid)
+
+
+def state(desk, names):
+    table = processes()
+    kids = {}
+    for p, (parent, _, _) in table.items():
+        kids.setdefault(parent, []).append(p)
+    pids = [c["pid"] for c in desk.windows.values()]
+    where = {m["id"]: m["name"] for m in desk.monitors}
+    count = {}
+    for c in desk.windows.values():
+        count[c["workspace"]["id"]] = count.get(c["workspace"]["id"], 0) + 1
+    return {
+        "monitors": [{"name": m["name"], "focused": m["focused"], "active_workspace": m["activeWorkspace"]["id"], "width": m["width"], "height": m["height"], "scale": m["scale"]} for m in desk.monitors],
+        "workspaces": [{"id": n, "monitor": desk.exist[n], "slot": (n - 1) % 10 + 1, "name": names.get(n), "active": n in desk.active.values(), "windows": count.get(n, 0)} for n in sorted(desk.exist)],
+        "windows": [{
+            "address": a, "class": c["class"], "title": c["title"], "workspace": c["workspace"]["id"], "monitor": where.get(c["monitor"]),
+            "x": c["at"][0], "y": c["at"][1], "width": c["size"][0], "height": c["size"][1], "floating": c["floating"], "fullscreen": bool(c["fullscreen"]),
+            "focused": c.get("focusHistoryID") == 0, "pid": c["pid"], "cwd": cwd(c["pid"], table, kids, pids.count(c["pid"]) > 1), "group": c.get("grouped", []),
+        } for a, c in sorted(desk.windows.items(), key=lambda w: (w[1]["workspace"]["id"], w[1]["at"]))],
+        "tiles_beside": "Plugin liftoff " in hypr("plugin", "list"),
+    }
+
+
+def state_text(s):
+    out = []
+    for m in s["monitors"]:
+        out.append(m["name"] + (" (in use)" if m["focused"] else ""))
+        for w in s["workspaces"]:
+            if w["monitor"] != m["name"]:
+                continue
+            out.append(f"  {w['id']}" + (f" · {w['name']}" if w["name"] else "") + (" *" if w["active"] else "") + ("" if w["windows"] else "  (empty)"))
+            for c in s["windows"]:
+                if c["workspace"] == w["id"]:
+                    place = "  " + c["cwd"].replace(HOME, "~", 1) if c["cwd"] and c["cwd"] != HOME else ""
+                    out.append(f"      {c['address']}  {c['class'] or '?'}  {short(c['title'])}{place}" + ("  floating" if c["floating"] else ""))
+    return "\n".join(out)
+
+
+def do_state(args, o):
+    few(args, 0, "state")
+    desk = Desk()
+    s = state(desk, read_names(desk))
+    show(s) if o["json"] else print(state_text(s))
+
+
+def do_name(args, o):
+    if o["batch"] + o["stdin"] + o["current"] > 1:
+        raise Oops("Use one of --batch, --stdin and --current.", 2)
+    with alone():
+        desk = Desk()
+        names = read_names(desk)
+        if o["stdin"]:
+            few(args, 0, "name")
+            given = from_json(sys.stdin.read())
+            if not isinstance(given, dict):
+                raise Oops('--stdin takes an object: {"1": "Trading", "2": null}', 2)
+            wanted = list(given.items())
+        elif o["batch"]:
+            if not args or any("=" not in a for a in args):
+                raise Oops("--batch takes 1=Trading 2=Comms", 2)
+            wanted = [a.split("=", 1) for a in args]
+        else:
+            if not o["current"] and not args:
+                raise Oops('Which one? liftoff name 1 "Trading"', 2)
+            ws = desk.current if o["current"] else workspace(args.pop(0), names)
+            if o["clear"] and args:
+                raise Oops("A name or --clear, not both.", 2)
+            if not o["clear"] and not args:
+                show({"workspace": ws, "name": names.get(ws)}) if o["json"] else print(names.get(ws, ""))
+                return
+            wanted = [(ws, " ".join(args))]
+        carry_out(Change(desk, names, rename={workspace(k, names): check_name(v) for k, v in wanted}), o)
+
+
+def do_move(args, o):
+    few(args, 2, "move", 2)
+    if o["side"] and not o["beside"]:
+        raise Oops("--side goes with --beside.", 2)
+    with alone():
+        desk = Desk()
+        names = read_names(desk)
+        move = {"window": desk.window(args[0]), "workspace": workspace(args[1], names)}
+        if o["beside"]:
+            move.update(beside=desk.window(o["beside"]), side=side(o["side"]))
+        carry_out(Change(desk, names, moves=[move]), o)
+
+
+def do_swap(args, o):
+    few(args, 2, "swap", 2)
+    with alone():
+        desk = Desk()
+        names = read_names(desk)
+        carry_out(Change(desk, names, swaps=[[workspace(a, names) for a in args]]), o, "swap")
+
+
+def do_focus(args, o):
+    if not args:
+        raise Oops("Go where? liftoff focus 3", 2)
+    desk = Desk()
+    names, spec = read_names(desk), " ".join(args)
+    ws = None if spec.startswith("0x") else workspace(spec, names, need=False)
+    if ws:
+        lua, found = f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) ', {"workspace": ws, "name": names.get(ws)}
+    else:
+        try:
+            w = desk.window(spec)
+        except Oops as e:
+            raise Oops(f"No workspace is called \"{spec}\", and no window either. `liftoff state` lists them.") if "No window" in str(e) else e
+        lua = "".join(f"hl.dispatch(hl.dsp.{what}) " for what in (f'window.alter_zorder({{ mode = "top", window = "address:{w}" }})', f'focus({{ window = "address:{w}" }})'))
+        found = {"window": w, "workspace": desk.windows[w]["workspace"]["id"]}
+    dispatch(still(lua))
+    if o["json"]:
+        show({"ok": True, **found})
+
+
+def packed(desk, monitor=None):
+    """Pairs that close the gaps, on each monitor within its own ten."""
+    tens = {}
+    for n in sorted({c["workspace"]["id"] for c in desk.windows.values()}):
+        if monitor in (None, desk.exist.get(n)):
+            tens.setdefault((desk.exist.get(n), (n - 1) // 10), []).append(n)
+    pairs = []
+    for (_, ten), used in tens.items():
+        for i, n in enumerate(used):
+            if n != ten * 10 + i + 1:
+                pairs.append([n, ten * 10 + i + 1])
+    return pairs
+
+
+def do_compact(args, o):
+    few(args, 0, "compact")
+    with alone():
+        desk = Desk()
+        if o["monitor"] and o["monitor"] not in desk.active:
+            raise Oops(f"No monitor is called {o['monitor']}. There are: " + ", ".join(desk.active))
+        carry_out(Change(desk, read_names(desk), swaps=packed(desk, o["monitor"])), o, "compact")
+
+
+def from_json(text):
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise Oops(f"That is not JSON: {e}", 2) from None
+
+
+def side(s):
+    if s is not None and (not isinstance(s, str) or s.lower() not in SIDES):
+        raise Oops(f"A side is left, right, top or bottom, not {json.dumps(s)}.", 2)
+    return SIDES[s.lower()] if s else "r"
+
+
+def plan(desk, p):
+    """Checks a plan and says what is wrong in terms of the plan."""
+    def bad(what):
+        raise Oops(f"The plan: {what}. `liftoff help apply` has the format.", 2)
+
+    def number(n, what):
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 < n < 9000:
+            bad(f"{what} should be a workspace number, not {json.dumps(n)}")
+        return n
+
+    if not isinstance(p, dict):
+        bad("it should be an object")
+    for k in p:
+        if k not in SCHEMA["properties"]:
+            bad(f"\"{k}\" means nothing, there are swaps, moves and names")
+    swaps, moves, names = p.get("swaps") or [], p.get("moves") or [], p.get("names") or {}
+    if not isinstance(swaps, list) or any(not isinstance(s, list) or len(s) != 2 for s in swaps):
+        bad("swaps should be a list of pairs, [[2, 5]]")
+    if not isinstance(moves, list) or any(not isinstance(m, dict) for m in moves):
+        bad("moves should be a list of objects")
+    if not isinstance(names, dict):
+        bad('names should be an object, {"1": "Trading"}')
+    out = []
+    for i, m in enumerate(moves):
+        for k in m:
+            if k not in ("window", "workspace", "beside", "side"):
+                bad(f"\"{k}\" in moves[{i}] means nothing")
+        if not isinstance(m.get("window"), str) or not isinstance(m.get("beside") or "", str):
+            bad(f"moves[{i}] needs a window, by its address")
+        if m.get("side") and not m.get("beside"):
+            bad(f"moves[{i}] has a side but no beside")
+        move = {"window": desk.window(m["window"]), "workspace": number(m.get("workspace"), f"moves[{i}].workspace")}
+        if m.get("beside"):
+            move.update(beside=desk.window(m["beside"]), side=side(m.get("side")))
+        out.append(move)
+    for k in names:
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", k):
+            bad(f"\"{k}\" in names is not a workspace number")
+    return {"swaps": [[number(n, f"swaps[{i}]") for n in s] for i, s in enumerate(swaps)], "moves": out, "rename": {int(k): check_name(v) for k, v in names.items()}}
+
+
+def do_apply(args, o):
+    few(args, 1, "apply")
+    if args and args[0] != "-":
+        try:
+            with open(args[0], encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as e:
+            raise Oops(f"Could not read {args[0]}: {getattr(e, 'strerror', None) or e}") from None
+    elif not args and sys.stdin.isatty():
+        raise Oops("Which plan? liftoff apply plan.json, or pipe one in. `liftoff help apply` has the format.", 2)
+    else:
+        text = sys.stdin.read()
+    p = from_json(text)
+    with alone():
+        desk = Desk()
+        carry_out(Change(desk, read_names(desk), **plan(desk, p)), o, "apply")
+
+
+def do_undo(args, o):
+    few(args, 0, "undo")
+    with alone():
+        desk, was = Desk(), read(UNDO)
+        if not was or was.get("session") != desk.session:
+            raise Oops("Nothing to undo.")
+        names = read_names(desk)
+        swaps = [s for s in reversed(was["swaps"])]
+        # First the numbers go back, so whole workspaces return as they are; then any window still out of place.
+        back = Change(desk, names, swaps=swaps)
+        moves, done = [], set()
+        for a, n in was["windows"].items():
+            if a in back.at and back.at[a] != n and a not in done:
+                moves.append({"window": a, "workspace": n})
+                done.update(desk.windows[a].get("grouped", []))
+        change = Change(desk, names, swaps=swaps, moves=moves, restore={int(n): v for n, v in was["names"].items()})
+        gone = [a for a in was["windows"] if a not in desk.windows]
+        carry_out(change, o, what=f"Took back the last {was['what']}.")
+        if gone and not o["json"]:
+            print(f"{len(gone)} window{'s have' if len(gone) > 1 else ' has'} closed since.")
+        if not o["dry-run"]:
+            os.unlink(UNDO)
+
+
+def rules():
+    try:
+        with open(RULES, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def do_tidy(args, o):
+    few(args, 1, "tidy")
+    what = args[0] if args else "help"
+    text = rules()
+    r = {"path": RULES, "exists": text is not None, "text": text}
+    if what == "help":
+        do_help(["tidy"], o)
+    elif what == "rules":
+        show(r) if o["json"] else print(text.rstrip() if text is not None else NO_RULES.format(RULES))
+    elif what == "context":
+        desk = Desk()
+        s = state(desk, read_names(desk))
+        if o["json"]:
+            show({"state": s, "rules": r, "recent_names": recent_names(), "plan_schema": SCHEMA, "plan_example": EXAMPLE})
+        else:
+            print(state_text(s), "", "Rules (" + RULES + "):", (text or "none yet").rstrip(), "",
+                  "Names typed lately: " + (", ".join(recent_names()) or "none"), "", "Then: liftoff apply (format: liftoff help apply)", sep="\n")
+    else:
+        raise Oops(f"liftoff tidy {what}? There is `liftoff tidy context` and `liftoff tidy rules`.", 2)
+
+
+def do_toggle(args, o):
+    few(args, 0, "toggle")
+    session()
+    dispatch('hl.dsp.global("liftoff:toggle")')
+    if o["json"]:
+        show({"ok": True})
+
+
+def do_help(args, o):
+    topic = command(args[0])[0] if args else None
+    if o["json"]:
+        show({"help": TOPICS[topic] if topic else HELP, **({"plan_schema": SCHEMA, "plan_example": EXAMPLE} if topic in ("apply", "tidy") else {})})
+    else:
+        print(TOPICS[topic] if topic else HELP)
+
+
+COMMANDS = {"help": do_help, "state": do_state, "name": do_name, "move": do_move, "swap": do_swap, "focus": do_focus, "compact": do_compact,
+            "apply": do_apply, "undo": do_undo, "tidy": do_tidy, "toggle": do_toggle}
+# Which options each takes; True for one with a value.
+OPTIONS = {"name": {"clear": 0, "current": 0, "batch": 0, "stdin": 0, "dry-run": 0}, "move": {"beside": 1, "side": 1, "dry-run": 0}, "swap": {"dry-run": 0},
+           "compact": {"monitor": 1, "dry-run": 0}, "apply": {"dry-run": 0}, "undo": {"dry-run": 0}}
+
+
+def few(args, most, name, least=0):
+    if len(args) > most or len(args) < least:
+        raise Oops(TOPICS[name].split("\n\n")[0] + f"\nRun: liftoff help {name}", 2)
+
+
+def command(word):
+    """The command meant, and any arguments an alias stands for."""
+    w = word.lower()
+    if w in COMMANDS:
+        return w, []
+    if w in ALIASES:
+        return ALIASES[w], [w] if w in ("context", "rules") else ["--clear"] if w in ("rm-name", "unname", "clear-name") else []
+    near = difflib.get_close_matches(w, [*COMMANDS, *ALIASES], 1, 0.5)
+    raise Oops(f"There is no `liftoff {word}`." + (f" Did you mean `liftoff {ALIASES.get(near[0], near[0])}`?" if near else "") + "\nRun: liftoff help", 2)
+
+
+def parse(argv):
+    o = {"json": False, "dry-run": False, "clear": False, "current": False, "batch": False, "stdin": False, "beside": None, "side": None, "monitor": None}
+    first = next((a for a in argv if not a.startswith("-")), None)
+    if first is None:
+        for a in argv:
+            if a not in ("--json", "--help", "-h"):
+                raise Oops(f"What does {a} go with?\nRun: liftoff help", 2)
+        o["json"] = "--json" in argv
+        return "help", [], o
+    name, extra = command(first)
+    argv = argv[:]
+    argv.remove(first)
+    argv = extra + argv
+    known, args, asked = OPTIONS.get(name, {}), [], False
+    while argv:
+        a = argv.pop(0)
+        if a == "--":
+            args += argv
+            break
+        key, eq, value = a[2:].partition("=")
+        if a in ("--help", "-h"):
+            asked = True
+        elif a == "--json":
+            o["json"] = True
+        elif a == "-n" and "dry-run" in known:
+            o["dry-run"] = True
+        elif a.startswith("--") and key in known and bool(eq) <= bool(known[key]):
+            if known[key] and not eq:
+                if not argv:
+                    raise Oops(f"--{key} needs a value.\nRun: liftoff help {name}", 2)
+                value = argv.pop(0)
+            o[key] = value if known[key] else True
+        elif a.startswith("-") and a != "-":
+            near = difflib.get_close_matches(key, [*known, "json"], 1, 0.5)
+            raise Oops(f"`liftoff {name}` has no {a}." + (f" Did you mean --{near[0]}?" if near else "") + f"\nRun: liftoff help {name}", 2)
+        else:
+            args.append(a)
+    if asked and name != "help":
+        return "help", [name], o
+    return name, args, o
+
+
+def main(argv):
+    try:
+        name, args, o = parse(argv)
+        COMMANDS[name](args, o)
+        sys.stdout.flush()
+    except Oops as e:
+        if "--json" in argv:
+            show({"ok": False, "error": str(e)})
+        else:
+            print(e, file=sys.stderr)
+        return e.code
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

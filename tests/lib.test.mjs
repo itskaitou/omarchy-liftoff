@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
 const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops")
+const N = load("Names.js", "clean,parse,write,set,remember,renumber,swap,stale,same,LONGEST,RECENT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -141,4 +142,30 @@ test("sideways: let go, it stops at a column; thrown, at the next one", () => {
   assert.equal(M.stop(s, 150, 0, 0.12), 0); assert.equal(M.stop(s, 250, 0, 0.12), 400)
   assert.equal(M.stop(s, 20, 500, 0.12), 400); assert.equal(M.stop(s, 790, -500, 0.12), 400); assert.equal(M.stop(s, 400, 400, 0), 800)
   assert.equal(M.stop(s, 100, 6000, 0.12), 800, "a hard one goes further"); assert.equal(M.stop(s, 1230, 900, 0.12), 1200); assert.equal(M.stop(s, -30, -900, 0.12), 0)
+})
+
+test("names of workspaces: the file, there and back", () => {
+  const d = { names: { 1: "Trading", 12: "Comms" }, recent: ["Comms"] }
+  assert.deepEqual(N.parse(N.write(d, "s"), "s"), d)
+  assert.deepEqual(N.parse(N.write(d, "s"), "other"), { names: {}, recent: ["Comms"] }, "windows are gone after a login, what was typed is not")
+  for (const bad of ["", "{", "null", "[]", '{"names":5,"recent":{}}', '{"session":"s","names":{"0":"a","x":"b","2":3,"3":"  "}}']) assert.deepEqual(N.parse(bad, "s"), { names: {}, recent: [] }, bad)
+  assert.equal(N.clean("  a\n\t b  "), "a b"); assert.equal(N.clean(null), ""); assert.equal(N.clean("x".repeat(99)).length, N.LONGEST)
+  assert.deepEqual(N.set({ 1: "a" }, 2, " b "), { 1: "a", 2: "b" }); assert.deepEqual(N.set({ 1: "a" }, 1, "  "), {})
+  assert.deepEqual(N.remember(["a", "b"], "b"), ["b", "a"]); assert.deepEqual(N.remember(["a"], " "), ["a"]); assert.equal(N.remember([...Array(20)].map((_, i) => "n" + i), "new").length, N.RECENT)
+})
+test("names go where their workspace goes", () => {
+  const was = { 2: "Trading", 5: "Comms" }
+  assert.deepEqual(N.swap(was, 2, 5), { 2: "Comms", 5: "Trading" }); assert.deepEqual(N.swap(was, 2, 7), { 5: "Comms", 7: "Trading" }); assert.deepEqual(N.swap(was, 7, 2), { 5: "Comms", 7: "Trading" })
+  assert.deepEqual(N.swap(N.swap(was, 2, 5), 2, 5), was); assert.deepEqual(was, { 2: "Trading", 5: "Comms" })
+  // a new 3 between 2 and 3: 3 -> 4, 4 -> 5
+  const plan = L.insert([2, 3, 4], 2, 3, 2), map = Object.fromEntries(plan.moves)
+  assert.deepEqual(N.renumber({ 2: "two", 3: "three", 4: "four" }, map, [], [plan.at]), { 2: "two", 4: "three", 5: "four" })
+  assert.deepEqual(N.renumber({ 2: "two", 3: "three", 4: "four" }, map, [4], [plan.at]), { 2: "two", 4: "three" }, "its only window went to the new one")
+  assert.deepEqual(N.renumber({ 3: "old" }, {}, [], [3]), {}, "a new one starts without")
+})
+test("a name goes with the last window", () => {
+  const names = { 1: "a", 2: "b", 3: "c" }
+  assert.deepEqual(N.stale(names, { 1: true, 2: true, 3: true }, { 1: true, 2: true, 3: true }, {}), [])
+  assert.deepEqual(N.stale(names, { 1: true }, { 1: true, 2: true }, { 2: true }), [2, 3], "cleared though you are on it, and gone")
+  assert.deepEqual(N.stale(names, { 1: true, 3: true }, { 1: true, 2: true, 3: true }, { 1: true }), [], "named while empty")
 })

@@ -1,0 +1,194 @@
+import { mkdtempSync, mkdirSync, copyFileSync, chmodSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs"
+import { spawnSync, spawn } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { tmpdir } from "node:os"
+import { join, delimiter } from "node:path"
+import test, { after } from "node:test"
+import assert from "node:assert/strict"
+
+const here = p => fileURLToPath(new URL(p, import.meta.url)), cli = here("../bin/liftoff"), made = []
+after(() => made.forEach(d => rmSync(d, { recursive: true, force: true })))
+const A = "0xaaaa01", B = "0xaaaa02", C = "0xaaaa03", D = "0xaaaa04", E = "0xaaaa05"
+
+// One monitor in use with 1, 2, 5 and 7, another with 11.
+function desk(names = {}, change = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "liftoff-cli-")), at = (...p) => join(dir, ...p)
+  made.push(dir)
+  for (const d of ["bin", "state/omarchy", "config/omarchy", "run"]) mkdirSync(at(d), { recursive: true })
+  copyFileSync(here("fake-hyprctl"), at("bin/hyprctl")); chmodSync(at("bin/hyprctl"), 0o755)
+  writeFileSync(at("desk.json"), JSON.stringify({
+    log: [], homes: { 1: "eDP-1", 2: "eDP-1", 5: "eDP-1", 7: "eDP-1", 11: "HDMI-1" },
+    monitors: [{ name: "eDP-1", active: 1, focused: true }, { name: "HDMI-1", active: 11 }],
+    windows: [{ id: A, ws: 1, cls: "foot", title: "shell one" }, { id: B, ws: 2, cls: "foot", title: "shell two" }, { id: C, ws: 5, cls: "chromium", title: "Charts" }, { id: D, ws: 5, cls: "spotify", title: "Song" }, { id: E, ws: 7, cls: "slack", title: "Talk" }, { id: "0xaaaa06", ws: 11, cls: "mpv", title: "Film" }],
+    ...change
+  }))
+  const file = at("state/omarchy/liftoff-workspaces.json")
+  if (Object.keys(names).length) writeFileSync(file, JSON.stringify({ version: 1, session: "one", names, recent: ["Deep Work"] }))
+  const env = { ...process.env, PATH: at("bin") + delimiter + process.env.PATH, FAKE_DESK: at("desk.json"), HOME: dir, XDG_STATE_HOME: at("state"), XDG_CONFIG_HOME: at("config"), XDG_RUNTIME_DIR: at("run"), HYPRLAND_INSTANCE_SIGNATURE: "one" }
+  const run = (args, input = "", more = {}) => { const r = spawnSync(cli, args, { env: { ...env, ...more }, input, encoding: "utf8" }); return { code: r.status, out: r.stdout, err: r.stderr } }
+  const ok = (args, input) => { const r = run(args, input); assert.equal(r.code, 0, args.join(" ") + ": " + r.err); return r.out }
+  return {
+    at, env, run, ok, json: (args, input) => JSON.parse(ok([...args, "--json"], input)),
+    names: () => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).names : {},
+    file, set: f => { const d = JSON.parse(readFileSync(at("desk.json"), "utf8")); f(d); writeFileSync(at("desk.json"), JSON.stringify(d)) },
+    where: () => Object.fromEntries(JSON.parse(readFileSync(at("desk.json"), "utf8")).windows.map(w => [w.id, w.ws])),
+    now: () => JSON.parse(readFileSync(at("desk.json"), "utf8"))
+  }
+}
+
+test("help: one screen, and all about each command", () => {
+  const d = desk(), h = d.ok(["help"])
+  for (const a of [[], ["--help"], ["-h"]]) assert.equal(d.ok(a), h)
+  for (const part of ["Observe", "Name", "Arrange", "Tidy & Undo"]) assert.match(h, new RegExp("^" + part + "$", "m"))
+  assert.ok(h.split("\n").length <= 36 && h.split("\n").every(l => l.length <= 84), "fits a screen")
+  for (const c of ["state", "name", "move", "swap", "focus", "compact", "apply", "undo", "tidy", "toggle"]) {
+    assert.match(h, new RegExp("liftoff " + c)); assert.match(d.ok(["help", c]), new RegExp("^liftoff " + c)); assert.equal(d.ok([c, "--help"]), d.ok(["help", c]))
+  }
+  assert.match(d.ok(["help", "apply"]), /"swaps"[\s\S]*"beside"/)
+  assert.deepEqual(Object.keys(d.json(["help", "apply"]).plan_schema.properties), ["swaps", "moves", "names"])
+})
+test("other words for it, and the nearest one when there is none", () => {
+  const d = desk({ 1: "Trading" })
+  assert.equal(d.ok(["ls"]), d.ok(["state"])); assert.equal(d.ok(["help", "rename"]), d.ok(["help", "name"]))
+  d.ok(["rename", "2", "Comms"]); assert.deepEqual(d.names(), { 1: "Trading", 2: "Comms" })
+  d.ok(["unname", "1"]); d.ok(["rm-name", "2"]); assert.deepEqual(d.names(), {})
+  const r = d.run(["sawp", "1", "2"]); assert.equal(r.code, 2); assert.match(r.err, /Did you mean `liftoff swap`\?\nRun: liftoff help/)
+  assert.match(d.run(["zzzzzz"]).err, /There is no `liftoff zzzzzz`\.\nRun: liftoff help/)
+  assert.match(d.run(["apply", "--dryrun"]).err, /Did you mean --dry-run\?/)
+  assert.match(d.run(["swap", "1"]).err, /^liftoff swap <ws> <ws>/)
+  assert.equal(JSON.parse(d.run(["sawp", "--json"]).out).ok, false)
+})
+test("state", () => {
+  const s = desk({ 1: "Trading", 9: "Gone" }).json(["state"])
+  assert.deepEqual(s.workspaces.map(w => [w.id, w.monitor, w.slot, w.name, w.active, w.windows]), [[1, "eDP-1", 1, "Trading", true, 1], [2, "eDP-1", 2, null, false, 1], [5, "eDP-1", 5, null, false, 2], [7, "eDP-1", 7, null, false, 1], [11, "HDMI-1", 1, null, true, 1]])
+  assert.deepEqual(Object.keys(s.windows[0]), ["address", "class", "title", "workspace", "monitor", "x", "y", "width", "height", "floating", "fullscreen", "focused", "pid", "cwd", "group"])
+  assert.equal(s.windows.length, 6); assert.equal(s.tiles_beside, false)
+})
+test("state: a terminal is where its shell is", async () => {
+  const d = desk(), dir = d.at("project"); mkdirSync(dir)
+  const p = spawn("env", ["python3", "-c", "import subprocess,sys;subprocess.run(['bash','-c','cd \"$1\"; echo up; read x; true','bash',sys.argv[1]])", dir], { stdio: ["pipe", "pipe", "ignore"] })
+  await new Promise(r => p.stdout.once("data", r))
+  d.set(q => { q.windows[0].pid = p.pid; q.windows[1].pid = q.windows[2].pid = process.pid })
+  const w = d.json(["state"]).windows
+  p.stdin.end("\n")
+  assert.equal(w.find(x => x.address === A).cwd, dir)
+})
+test("name: set, print, clear, by name, the one in front", () => {
+  const d = desk()
+  d.ok(["name", "1", "  Client \n work "]); assert.deepEqual(d.names(), { 1: "Client work" }); assert.equal(d.ok(["name", "1"]), "Client work\n")
+  d.ok(["name", "client", "Trading", "Desk"]); assert.deepEqual(d.names(), { 1: "Trading Desk" })
+  d.ok(["name", "--current", "Trading"]); d.ok(["name", "--batch", "2=Comms", "5=Two words"]); assert.deepEqual(d.names(), { 1: "Trading", 2: "Comms", 5: "Two words" })
+  d.ok(["name", "--stdin"], '{"2": null, "5": "Music"}'); assert.deepEqual(d.names(), { 1: "Trading", 5: "Music" })
+  d.ok(["name", "5", "--clear"]); d.ok(["name", "--batch", "1="]); assert.deepEqual(d.names(), {})
+  d.ok(["name", "2", "Seen", "--dry-run"]); assert.deepEqual(d.names(), {})
+  assert.deepEqual(readdirSync(d.at("state/omarchy")), ["liftoff-workspaces.json"], "nothing half written is left")
+  assert.deepEqual(d.now().log, [], "Hyprland is not told")
+})
+test("name: what it says no to, and then nothing changes", () => {
+  const d = desk({ 1: "Trading" })
+  for (const [args, why] of [[["name", "9", "X"], /9 is empty/], [["name", "--batch", "2=Ok", "9=X"], /9 is empty/], [["name", "1", "x".repeat(41)], /41 characters/], [["name", "nope", "X"], /1 Trading/], [["name"], /Which one/], [["name", "0", "X"], /no workspace 0/], [["name", "--batch", "Trading"], /--batch takes/], [["name", "1", "X", "--clear"], /not both/]]) {
+    const r = d.run(args); assert.notEqual(r.code, 0); assert.match(r.err, why)
+  }
+  assert.notEqual(d.run(["name", "--stdin"], "[1]").code, 0); assert.notEqual(d.run(["name", "--stdin"], '{"1": 5}').code, 0)
+  assert.deepEqual(d.names(), { 1: "Trading" })
+})
+test("names of another session are gone, what was typed lately is not", () => {
+  const d = desk({ 1: "Trading" })
+  assert.equal(d.run(["name", "1"], "", { HYPRLAND_INSTANCE_SIGNATURE: "two" }).out, "\n")
+  assert.deepEqual(d.json(["tidy", "context"]).recent_names, ["Deep Work"])
+  assert.equal(d.run(["name", "1"], "", { HYPRLAND_INSTANCE_SIGNATURE: "" }).out, "Trading\n", "without the variable: the one that runs")
+  d.set(q => q.instances = []); assert.match(d.run(["state"], "", { HYPRLAND_INSTANCE_SIGNATURE: "" }).err, /not running/)
+})
+test("move: by address, title, app or workspace name; an emptied workspace loses its name", () => {
+  const d = desk({ 2: "Comms", 5: "Music" })
+  d.ok(["move", B, "5"]); assert.equal(d.where()[B], 5); assert.deepEqual(d.names(), { 5: "Music" })
+  d.ok(["move", "slack", "music"]); assert.equal(d.where()[E], 5)
+  assert.match(d.run(["move", "foot", "1"]).err, /fits 2 windows[\s\S]*0xaaaa01[\s\S]*0xaaaa02/)
+  assert.match(d.run(["move", "0xdeadbeef", "1"]).err, /No window/)
+  assert.match(d.run(["move", A, "5", "--side", "left"]).err, /--beside/); assert.match(d.run(["move", A, "5", "--beside", "0xaaaa06"]).err, /is on workspace 11/)
+  assert.ok(d.now().log.every(l => l.includes("follow = false") && l.includes("no_warps = true")), "the pointer and you stay")
+})
+test("move: beside a tile", () => {
+  const d = desk(), r = d.json(["move", A, "5", "--beside", C, "--side", "left"])
+  assert.match(d.now().log[0], /p\.place, "aaaa01", "aaaa03", "l"/); assert.deepEqual([r.moves[0].beside, r.moves[0].side], [C, "left"])
+  assert.equal(typeof r.moves[0].placed, "boolean")
+})
+test("move: a new workspace comes to be on the monitor it belongs to", () => {
+  const d = desk(); d.ok(["move", D, "13"]); assert.equal(d.now().homes[13], "HDMI-1"); d.ok(["move", D, "3"]); assert.equal(d.now().homes[3], "eDP-1")
+})
+test("swap: names go along, also to a free number", () => {
+  const d = desk({ 2: "Trading", 5: "Comms" })
+  d.ok(["swap", "2", "5"]); assert.deepEqual(d.names(), { 2: "Comms", 5: "Trading" }); assert.deepEqual([d.where()[B], d.where()[C], d.where()[D]], [5, 2, 2])
+  d.ok(["swap", "trading", "8"]); assert.deepEqual(d.names(), { 2: "Comms", 8: "Trading" }); assert.equal(d.where()[B], 8)
+  d.ok(["swap", "9", "8"]); assert.deepEqual(d.names(), { 2: "Comms", 9: "Trading" }, "the free one first")
+  d.ok(["undo"]); assert.deepEqual(d.names(), { 2: "Comms", 8: "Trading" }); assert.equal(d.where()[B], 8)
+  assert.match(d.run(["swap", "2", "11"]).err, /different monitors/); assert.match(d.run(["swap", "2", "12"]).err, /different monitors/)
+  assert.match(d.ok(["swap", "3", "4"]), /Nothing to change/)
+})
+test("compact: no gaps, in order, names and all; undo brings it back", () => {
+  const d = desk({ 1: "One", 5: "Five", 7: "Seven" }), was = d.where()
+  assert.match(d.ok(["compact", "--dry-run"]), /workspace 5 Five becomes 3\n.*7 Seven becomes 4/); assert.deepEqual(d.where(), was); assert.ok(!existsSync(d.at("state/omarchy/liftoff-undo.json")))
+  d.ok(["compact"]); assert.deepEqual(d.names(), { 1: "One", 3: "Five", 4: "Seven" }); assert.deepEqual(d.where(), { ...was, [C]: 3, [D]: 3, [E]: 4 })
+  assert.match(d.ok(["compact"]), /Nothing to change/)
+  d.ok(["undo"]); assert.deepEqual(d.where(), was); assert.deepEqual(d.names(), { 1: "One", 5: "Five", 7: "Seven" })
+  d.set(q => q.monitors[0].active = 3); d.ok(["name", "3", "Bare"]); d.ok(["compact", "--monitor", "eDP-1"])
+  assert.deepEqual(d.where(), { ...was, [C]: 3, [D]: 3, [E]: 4 }); assert.equal(d.now().monitors[0].active, 5, "you stay on the empty one"); assert.deepEqual(d.names(), { 1: "One", 3: "Five", 4: "Seven", 5: "Bare" })
+  assert.match(d.run(["compact", "--monitor", "DP-9"]).err, /eDP-1, HDMI-1/)
+})
+const plan = { swaps: [[5, 3]], moves: [{ window: B, workspace: 1 }, { window: E, workspace: 3, beside: C, side: "top" }], names: { 1: "Code", 3: "Media" } }
+test("apply: a dry run changes nothing, and says what the real one does", () => {
+  const d = desk({ 2: "Old", 5: "Five" }), before = [d.where(), d.names()]
+  const dry = d.json(["apply", "--dry-run"], JSON.stringify(plan))
+  assert.deepEqual([d.where(), d.names()], before); assert.deepEqual(d.now().log, []); assert.ok(!existsSync(d.at("state/omarchy/liftoff-undo.json")))
+  assert.deepEqual(dry.names, [{ workspace: 1, from: null, to: "Code" }, { workspace: 2, from: "Old", to: null }, { workspace: 3, from: "Five", to: "Media" }])
+  writeFileSync(d.at("plan.json"), JSON.stringify(plan)); const real = d.json(["apply", d.at("plan.json")])
+  assert.deepEqual([real.swaps, real.names, real.moves.map(m => [m.window, m.from, m.to])], [dry.swaps, dry.names, dry.moves.map(m => [m.window, m.from, m.to])])
+  assert.equal(d.now().log.length, 1, "in one go"); assert.deepEqual(d.where(), { [A]: 1, [B]: 1, [C]: 3, [D]: 3, [E]: 3, "0xaaaa06": 11 }); assert.deepEqual(d.names(), { 1: "Code", 3: "Media" })
+  assert.match(d.ok(["undo", "--dry-run"]), /Would change/)
+  d.ok(["undo"]); assert.deepEqual([d.where(), d.names()], before); assert.match(d.run(["undo"]).err, /Nothing to undo/)
+})
+test("undo: windows that closed or came since are no trouble, nor is another session", () => {
+  const d = desk({ 2: "Old" }); d.ok(["apply"], JSON.stringify({ moves: [{ window: B, workspace: 1 }, { window: E, workspace: 1 }] }))
+  assert.deepEqual(d.names(), {})
+  d.set(q => { q.windows = q.windows.filter(w => w.id !== E); q.windows.push({ id: "0xaaaa09", ws: 1, cls: "new", title: "New" }) })
+  assert.match(d.run(["undo"], "", { HYPRLAND_INSTANCE_SIGNATURE: "two" }).err, /Nothing to undo/)
+  assert.match(d.ok(["undo"]), /1 window has closed since/); assert.equal(d.where()[B], 2); assert.equal(d.where()["0xaaaa09"], 1); assert.deepEqual(d.names(), { 2: "Old" })
+})
+test("a group of tabs moves as one, there and back", () => {
+  const d = desk(); d.set(q => { q.windows[2].grouped = q.windows[3].grouped = [C, D] })
+  d.ok(["apply"], JSON.stringify({ moves: [{ window: C, workspace: 1 }] })); assert.deepEqual([d.where()[C], d.where()[D]], [1, 1])
+  d.ok(["undo"]); assert.deepEqual([d.where()[C], d.where()[D]], [5, 5])
+})
+test("apply: a plan that is wrong does nothing at all", () => {
+  const d = desk({ 1: "Trading" }), good = { window: B, workspace: 1 }
+  for (const [p, why] of [["{", /not JSON/], [[], /an object/], [{ move: [] }, /"move" means nothing/], [{ moves: [good, { window: "0xdeadbeef", workspace: 1 }] }, /No window/], [{ moves: [{ window: B }] }, /moves\[0\]\.workspace/], [{ moves: [{ window: B, workspace: "1" }] }, /workspace number/],
+    [{ moves: [{ ...good, side: "left" }] }, /no beside/], [{ moves: [{ ...good, beside: A, side: "north" }] }, /left, right, top or bottom/], [{ moves: [good], names: { 2: "Empty by then" } }, /2 is empty/], [{ names: { one: "X" } }, /not a workspace number/], [{ names: { 1: "x".repeat(50) } }, /50 characters/], [{ swaps: [[1]] }, /pairs/]]) {
+    const r = d.run(["apply"], typeof p === "string" ? p : JSON.stringify(p)); assert.notEqual(r.code, 0); assert.match(r.err, why)
+  }
+  assert.deepEqual(d.now().log, []); assert.deepEqual(d.names(), { 1: "Trading" }); assert.ok(!existsSync(d.at("state/omarchy/liftoff-undo.json")))
+  assert.match(d.run(["apply", "nowhere.json"]).err, /Could not read/); assert.match(d.ok(["apply"], "{}"), /Nothing to change/)
+})
+test("when Hyprland does not go along, it says so, and names stay with their windows", () => {
+  const d = desk({ 2: "Comms" }, { deaf: true }), r = d.run(["swap", "2", "8"])
+  assert.equal(r.code, 1); assert.match(r.err, /did not move everything[\s\S]*0xaaaa02/); assert.deepEqual(d.names(), { 2: "Comms" })
+})
+test("focus: by number, name, window", () => {
+  const d = desk({ 5: "Trading" })
+  d.ok(["focus", "trad"]); assert.equal(d.now().monitors[0].active, 5); d.ok(["go", "7"]); assert.equal(d.now().monitors[0].active, 7)
+  d.ok(["focus", D]); assert.match(d.now().log.at(-1), /focus\(\{ window = "address:0xaaaa04"/); assert.equal(d.json(["focus", "spotify"]).window, D)
+  assert.match(d.run(["focus", "nothing"]).err, /No workspace is called/)
+})
+test("tidy: everything an agent needs, with and without rules", () => {
+  const d = desk({ 1: "Trading" }), c = d.json(["tidy", "context"])
+  assert.deepEqual(Object.keys(c), ["state", "rules", "recent_names", "plan_schema", "plan_example"])
+  assert.deepEqual(c.rules, { path: d.at("config/omarchy/liftoff-tidy.md"), exists: false, text: null }); assert.equal(c.state.workspaces[0].name, "Trading")
+  assert.match(d.ok(["tidy", "rules"]), /No tidy rules yet/); writeFileSync(c.rules.path, "# Mine\n")
+  assert.deepEqual(d.json(["tidy", "context"]).rules, { path: c.rules.path, exists: true, text: "# Mine\n" }); assert.equal(d.ok(["tidy", "rules"]), "# Mine\n"); assert.equal(d.ok(["rules"]), "# Mine\n")
+  assert.equal(d.ok(["tidy"]), d.ok(["help", "tidy"])); assert.match(d.run(["tidy", "up"]).err, /tidy context/)
+})
+test("toggle", () => { const d = desk(); d.ok(["toggle"]); assert.deepEqual(d.now().log, ['hl.dsp.global("liftoff:toggle")']) })
+test("many at once: no name is lost", async () => {
+  const d = desk()
+  await Promise.all([1, 2, 5, 7, 11].map(n => new Promise(r => spawn(cli, ["name", String(n), "N" + n], { env: d.env }).on("exit", r))))
+  assert.deepEqual(d.names(), { 1: "N1", 2: "N2", 5: "N5", 7: "N7", 11: "N11" })
+})

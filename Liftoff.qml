@@ -8,6 +8,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "lib/Layout.js" as Layout
 import "lib/Motion.js" as Motion
+import "lib/Names.js" as Names
 
 // p runs from 0, the desktop, to 1, the overview. Fingers or a spring move it,
 // and Layout says where everything is for any p. When something else changes
@@ -82,6 +83,88 @@ Item {
     else stored[key] = value
   }
 
+  // ---- what workspaces are called
+  // In a file of its own, which bin/liftoff writes too. Hyprland is not told: its
+  // own names for them show up in the bar.
+  property var called: ({})     // number -> name
+  property var recent: []       // what was typed here lately
+  property var peopled: ({})    // those that had windows, last we knew
+  property real calledAt: 0
+  readonly property string session: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") || ""
+  FileView {
+    id: namesFile
+    path: (Quickshell.env("XDG_STATE_HOME") || Quickshell.env("HOME") + "/.local/state") + "/omarchy/liftoff-workspaces.json"
+    printErrors: false
+    watchChanges: true
+    blockLoading: true
+    property bool writing: false
+    property bool behind: false // changed again while it was being written
+    onFileChanged: if (!writing) reload()
+    onLoaded: if (!writing) root.takeNames(Names.parse(text(), root.session))
+    onLoadFailed: if (!writing) root.takeNames({ names: {}, recent: root.recent })
+    onSaved: done()
+    onSaveFailed: { console.warn("liftoff: could not write", path); done() }
+    function done() { writing = false; if (behind) root.saveNames(); else reload() }
+  }
+  function takeNames(d) {
+    recent = d.recent
+    if (Names.same(d.names, called)) return
+    // A name that is new somewhere may be of an empty workspace: ask again.
+    var had = Object.assign({}, peopled)
+    for (var n in d.names) if (d.names[n] !== called[n]) delete had[n]
+    peopled = had
+    called = d.names
+    calledAt = Date.now()
+    if (desktop) desktop.sweep()
+  }
+  function saveNames() {
+    namesFile.behind = namesFile.writing
+    if (namesFile.writing) return
+    namesFile.writing = true
+    namesFile.setText(Names.write({ names: called, recent: recent }, session))
+  }
+  // change gets the names as they are in the file by now, and returns what they become.
+  function rename(change, typed) {
+    if (!namesFile.writing) {
+      namesFile.reload()
+      namesFile.waitForJob()
+    }
+    var next = change(called), list = Names.remember(recent, typed || "")
+    if (Names.same(next, called) && list.join("\n") === recent.join("\n")) return
+    takeNames({ names: next, recent: list })
+    saveNames()
+  }
+  // The name goes once a workspace has lost its last window, or is no more. Not
+  // while one is on its way to another number, and not by an older answer.
+  function counted(used, there, at) {
+    if (swapped || dropped || at <= calledAt) { countAgain.restart(); return }
+    var gone = Names.stale(called, used, there, peopled)
+    peopled = used
+    if (gone.length) rename(function(names) { return Names.renumber(names, {}, gone) })
+  }
+  Timer { id: countAgain; interval: 250; onTriggered: if (root.desktop) root.desktop.sweep() }
+  function number(ws) { return Commons.I18n.formatNumber((ws - 1) % 10 + 1) }
+  function named(ws) { return called[ws] || "" }
+
+  // Typing one, right in the title bar. Enter or a click elsewhere keeps it, Esc does not.
+  property int editing: 0
+  property string draft: ""
+  function edit(ws) {
+    if (!ws || target !== 1 || held || swiping || dropped || swapped || prefsOpen || prefs.view === "spread" || ids.indexOf(ws) === -1) return
+    if (editing) editDone(true)
+    reveal(ws)
+    draft = named(ws)
+    editing = ws
+  }
+  function editDone(keep) {
+    var ws = editing, name = draft
+    if (!ws) return
+    editing = 0
+    if (keep && Names.clean(name) !== named(ws)) rename(function(names) { return Names.set(names, ws, name) }, name)
+    scene.forceActiveFocus()
+  }
+  onIdsChanged: if (editing && ids.indexOf(editing) === -1) editDone(false)
+
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   Loader {
@@ -94,7 +177,9 @@ Item {
   function names() { titles = Layout.names(wins) }
   function win(id) { for (var i = 0; i < wins.length; i++) if (wins[i].id === id) return wins[i]; return null }
   function on(ws) { return wins.filter(function(w) { return w.ws === ws }) }
-  function hit(w) { return query === "" || (titles[w.id] + " " + w.title + " " + w.cls).toLowerCase().indexOf(query) !== -1 }
+  function hit(w) { return query === "" || (titles[w.id] + " " + w.title + " " + w.cls).toLowerCase().indexOf(query) !== -1 || meant(w.ws) }
+  // Is it this workspace by name that is looked for?
+  function meant(ws) { return query !== "" && named(ws).toLowerCase().indexOf(query) !== -1 }
   function favourite(ws) {
     var l = on(ws).sort(function(a, b) { return a.order - b.order })
     return l.length ? l[0].id : ""
@@ -139,6 +224,7 @@ Item {
     ignoreUnknownSignals: true
     function onChanged() { root.follow() }
     function onToggled() { root.toggle() }
+    function onCounted(used, there, at) { root.counted(used, there, at) }
     function onRested() { root.prepare() }
     function onWent(n) { root.went(n) }
     function onCloseKey() { root.closeOne() }
@@ -177,7 +263,7 @@ Item {
     if (x < pan || x + R.w > pan + R.view) { panStop(); rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
   }
   function scroll(dx, dy, fingers) {
-    if (!wide || target !== 1 || swiping || prefsOpen) return
+    if (!wide || target !== 1 || swiping || prefsOpen || editing) return
     var R = gridOf(), by = -(Math.abs(dx) >= Math.abs(dy) ? dx : dy), now = Date.now()
     if (!by || !R.max) return
     if (!fingers) {
@@ -476,7 +562,7 @@ Item {
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
     pan = middle(cur); panStop()
-    query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
+    editing = 0; tapped = 0; query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
     superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
     sel = favourite(cur)
@@ -505,6 +591,7 @@ Item {
   Component.onCompleted: if (timing) console.info("liftoff timing: loaded", Qt.resolvedUrl("."))
   onRevealedChanged: if (revealed) mark("pictures")
   function hide() {
+    editDone(true)
     mark("closed")
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
@@ -537,6 +624,7 @@ Item {
   function close() { if (shown) leave() }
   function toggle() { if (target === 1) leave(); else open() }
   function leave(speed) {
+    editDone(true)
     cancelDrag()
     query = ""; ring = false; prefsOpen = false
     if (look !== cur) rebase(function() { look = cur })
@@ -583,6 +671,7 @@ Item {
   Timer { id: again; interval: 60; onTriggered: root.goAgain() }
   function jump(ws, id) {
     if (!snap || ids.indexOf(ws) === -1) return
+    editDone(true)
     cancelDrag()
     // Switch underneath straight away, so the desktop is ready when we land.
     send({ ws: ws, id: id || "", from: snap.cur, tries: 0 })
@@ -610,6 +699,7 @@ Item {
   }
   function pick(id) { var w = win(id); if (w) jump(w.ws, id) }
   function fresh() {
+    editDone(true)
     var plan = Layout.insert(desktop.used().concat(ids), ids[ids.length - 1], Infinity, cur)
     var n = plan && !plan.moves.length ? plan.at : desktop.freeWorkspace(cur)
     if (!n) return
@@ -752,8 +842,13 @@ Item {
     query = text
     if (!text) return
     var w = win(sel)
-    if (!(ring && w && hit(w))) { w = null; for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
-    if (!w) return
+    if (!(ring && w && hit(w))) { w = win(favourite(ids.filter(meant)[0])); for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
+    if (!w) {
+      // By its name, one with nothing on it.
+      var ws = ids.filter(meant)[0]
+      if (ws) { if (prefs.view === "strip" && look !== ws) preview(ws); reveal(ws) }
+      return
+    }
     if (prefs.view === "strip" && look !== w.ws) preview(w.ws)
     select(w.id)
     reveal(w.ws)
@@ -761,6 +856,8 @@ Item {
   function key(event) {
     var k = event.key, text = event.text
     event.accepted = true
+    tapped = 0
+    if (editing) return // what the name itself had no use for
     if (k === Qt.Key_Meta || k === Qt.Key_Super_L || k === Qt.Key_Super_R) { superDown = true; return }
     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) { event.accepted = false; return }
     if (k === Qt.Key_Escape) {
@@ -771,11 +868,12 @@ Item {
       return
     }
     if (target !== 1 || held) return
-    if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look) }
+    if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look); else { var by = ids.filter(meant)[0]; if (by) jump(by) } }
     else if (k === Qt.Key_Left) arrow(-1, 0)
     else if (k === Qt.Key_Right) arrow(1, 0)
     else if (k === Qt.Key_Up) arrow(0, -1)
     else if (k === Qt.Key_Down) arrow(0, 1)
+    else if (k === Qt.Key_F2) edit(toName())
     else if (k === Qt.Key_Backspace) search(query.slice(0, -1))
     else if (!query && text === ",") prefsOpen = !prefsOpen
     else if (!query && /^[0-9]$/.test(text)) {
@@ -785,6 +883,13 @@ Item {
     }
     else if (text.length === 1 && text.charCodeAt(0) >= 32 && text.charCodeAt(0) !== 127 && (query || text !== " ")) search(query + text.toLowerCase())
     else event.accepted = false
+  }
+
+  // F2 is about what the keyboard chose, or else what you point at.
+  function toName() {
+    var w = ring ? win(sel) : null
+    if (w) return w.ws
+    return pointer.containsMouse && (headAt(pointer.mouseX, pointer.mouseY) || workspaceAt(pointer.mouseX, pointer.mouseY)) || big
   }
 
   // ---- pointer
@@ -819,13 +924,14 @@ Item {
   // Pointing at that strip, a title bar comes up out of the workspace: drag it by
   // that, or close everything on it.
   readonly property int gripped: {
+    if (editing) return editing
     if (target !== 1 || p < 0.6 || held || prefsOpen || !pointer.containsMouse) return 0
     var x = pointer.mouseX, y = pointer.mouseY
     return spent && Math.hypot(x - spent.x, y - spent.y) < 8 ? 0 : headAt(x, y)
   }
   function onClose(ws, x, y) {
     var b = raw["p" + ws]
-    return !!b && on(ws).length > 0 && inside({ x: b.x + b.nw * b.k - headH - 5, y: b.y - headH, w: headH + 5, h: headH }, x, y)
+    return !!b && !editing && on(ws).length > 0 && inside({ x: b.x + b.nw * b.k - headH - 5, y: b.y - headH, w: headH + 5, h: headH }, x, y)
   }
   readonly property bool closeHot: gripped > 0 && onClose(gripped, pointer.mouseX, pointer.mouseY)
   property int risen: 0
@@ -850,7 +956,7 @@ Item {
   property string closing: ""
   property var closedAt: null
   function toClose() {
-    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen) return null
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen || editing) return null
     if (ring && win(sel) && !closedAt) return win(sel)
     var x = pointer.mouseX, y = pointer.mouseY, w = pointer.containsMouse ? windowAt(x, y) : null
     // Pressed again without moving, it goes on in that workspace, never in another
@@ -899,7 +1005,7 @@ Item {
     if (now - fingerAt > 150) { axis = ""; axisX = 0; axisY = 0 }
     if (ended) { letGo(); panLetGo(now - fingerAt > 90 ? 0 : panVel); axis = ""; axisX = 0; axisY = 0; fingerAt = 0; return }
     fingerAt = now
-    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen) return
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen || editing) return
     if (axis === "") {
       axisX += dx; axisY += dy
       if (Math.hypot(axisX, axisY) < 5) return
@@ -967,8 +1073,16 @@ Item {
   property var dropped: null
   Timer { id: dropGiveUp; interval: 400; onTriggered: { root.dropped = null; root.follow(); root.compose() } }
 
+  // A click on a title bar goes there, once it is sure not to be half of two: those
+  // are for the name.
+  property int tapped: 0
+  Timer { id: tapOver; interval: 300; onTriggered: { var ws = root.tapped; root.tapped = 0; if (ws && root.target === 1 && !root.held && !root.editing) root.jump(ws) } }
   function press(x, y) {
+    var again = tapped
+    tapped = 0
     if (target !== 1 || p < 0.35 || swiping || dropped || swapped || held) return
+    // A click next to a name being typed is only about that.
+    if (editing) { editDone(true); held = { none: true, dead: true, sx: x, sy: y }; return }
     if (prefsOpen) { prefsOpen = false; return }
     // The second half of a double click on a close button is not about what came after.
     if (spent && Date.now() - spent.t < 700 && Math.hypot(x - spent.x, y - spent.y) < 8) return
@@ -980,7 +1094,7 @@ Item {
     if (!w && !ws) { held = { none: true, sx: x, sy: y }; return }
     var d = disp[w ? "w" + w.id : "p" + ws]
     held = {
-      id: w ? w.id : "", ws: ws, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
+      id: w ? w.id : "", ws: ws, head: head > 0, twice: head > 0 && head === again, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
       gx: (x - d.x) / (d.nw * d.k), gy: (y - d.y) / (d.nh * d.k),
       k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, spot: null, snug: Infinity, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
     }
@@ -989,7 +1103,7 @@ Item {
   function drag(x, y) {
     var h = held
     if (!h) {
-      if (target !== 1 || p < 0.9) return
+      if (target !== 1 || p < 0.9 || editing) return
       var w = windowAt(x, y)
       if (closedAt && Math.hypot(x - closedAt.x, y - closedAt.y) < 8) return
       closedAt = null
@@ -1023,7 +1137,7 @@ Item {
     return y <= r.y + r.h + (held && held.moved ? 10 : 4) && i >= 0 && i < 10 ? n : 0
   }
   function railAt(x, y) { var n = cellAt(x, y); return n && !desktop.elsewhere(n) ? n : 0 }
-  readonly property int railHot: target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
+  readonly property int railHot: target === 1 && p > 0.6 && !held && !prefsOpen && !editing && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
   function cellOf(n) {
     var r = rail, a = snap.area
     return { x: r.x + (n - r.base - 1) * (r.w + r.gap), y: r.y, k: r.w / a.w, nw: a.w, nh: a.h, o: 0 }
@@ -1097,7 +1211,9 @@ Item {
       return
     }
     if (h.ws) {
-      if (!h.moved) jump(h.ws)
+      if (!h.moved && h.twice) edit(h.ws)
+      else if (!h.moved && h.head) { tapped = h.ws; tapOver.restart() }
+      else if (!h.moved) jump(h.ws)
       else if (h.rail && h.rail !== h.ws) swap(h.ws, h.rail)
       else if (h.over > 0 && h.over !== h.ws) swap(h.ws, h.over)
       else settle(h)
@@ -1139,6 +1255,7 @@ Item {
     plan.moves.forEach(function(m) { map[m[0]] = m[1] })
     var now = function(n) { return map[n] || n }
     var gone = h.from !== cur && on(h.from).length === 1 ? now(h.from) : 0
+    var emptied = on(h.from).length === 1
     ids.forEach(function(n) { if (map[n]) { from["p" + map[n]] = disp["p" + n] } })
     if (n) { d = cellOf(n); d = { x: d.x, y: d.y, nw: d.nw * d.k, nh: d.nh * d.k } }
     else if (g.at === ids.length) d = disp.plus
@@ -1159,6 +1276,7 @@ Item {
       cur = now(cur); look = look === h.from && gone ? cur : now(look)
     }, from)
     wins.forEach(function(w) { if (w.id === h.id || plan.moves.some(function(m) { return m[1] === w.ws })) want[w.id] = w.ws })
+    renumbered(function(names) { return Names.renumber(names, map, emptied ? [h.from] : [], [plan.at]) })
     swapped = want
     swapGiveUp.restart()
     desktop.insertWorkspace(plan.moves, h.id, plan.at)
@@ -1174,7 +1292,20 @@ Item {
   // The two trade places here at once, or the one takes a number nothing had; Hyprland follows, and is not asked where
   // anything is until it has.
   property var swapped: null
-  Timer { id: swapGiveUp; interval: 600; onTriggered: { root.swapped = null; root.follow() } }
+  Timer { id: swapGiveUp; interval: 600; onTriggered: root.swapOver() }
+  function swapOver() {
+    var s = desktop.snapshot(), was = calledWas
+    calledWas = null
+    // It never came through: the names go back as well.
+    if (was && swapped && s && s.wins.some(function(w) { return swapped[w.id] && swapped[w.id] !== w.ws })) rename(function() { return was })
+    swapped = null
+    follow()
+  }
+  // The names move along at once, in the same go as the numbers.
+  property var calledWas: null
+  function renumbered(change) {
+    rename(function(names) { calledWas = names; return change(names) })
+  }
   function swap(a, b) {
     var other = function(n) { return n === a ? b : n === b ? a : n }
     var from = {}, want = {}
@@ -1185,6 +1316,7 @@ Item {
       cur = other(cur); look = other(look)
     }, from)
     wins.forEach(function(w) { if (w.ws === a || w.ws === b) want[w.id] = w.ws })
+    renumbered(function(names) { return Names.swap(names, a, b) })
     swapped = want
     swapGiveUp.restart()
     desktop.swapWorkspaces(a, b)
@@ -1283,7 +1415,7 @@ Item {
             screen: Qt.size(panel.width, panel.height)
             wallpaper: panel.wallpaper
             decode: panel.decode
-            dimmed: root.query !== "" && !root.on(modelData).some(root.hit)
+            dimmed: root.query !== "" && !root.meant(modelData) && !root.on(modelData).some(root.hit)
           }
         }
 
@@ -1463,8 +1595,10 @@ Item {
             required property int modelData
             readonly property var b: root.box("p" + modelData)
             readonly property bool here: modelData === root.cur
-            readonly property bool hot: root.held ? root.held.ws === modelData || root.held.close === modelData : root.gripped === modelData
-            z: root.carrying(modelData) ? 805 : 330
+            readonly property bool typing: root.editing === modelData
+            readonly property string title: root.named(modelData)
+            readonly property bool hot: typing ? true : root.held ? root.held.ws === modelData || root.held.close === modelData : root.gripped === modelData
+            z: root.carrying(modelData) ? 805 : typing ? 812 : 330
             x: b.x; y: b.y - root.headH
             visible: opacity > 0
             opacity: root.labels * b.o
@@ -1473,22 +1607,43 @@ Item {
             Behavior on up { NumberAnimation { duration: Style.duration(head.hot ? 80 : 60); easing.type: Easing.OutCubic } }
 
             Rectangle {
-              width: Math.max(Style.space(19), num.implicitWidth + 8); height: Style.space(19)
+              // The number, and beside it the name, as far as there is room.
+              readonly property real badge: Math.max(Style.space(19), num.implicitWidth + 8)
+              readonly property real room: head.width - badge - 8
+              readonly property bool says: head.title !== "" && room >= Style.space(24)
+              width: badge + (says ? name.width + 8 : 0); height: Style.space(19)
               radius: head.here ? 0 : Style.cornerRadius
               color: head.here ? Commons.Color.foreground : Qt.alpha(Commons.Color.background, 0.86) // it lies on the wallpaper
               opacity: 1 - head.up
               Text {
                 id: num
-                anchors.centerIn: parent
+                x: (parent.badge - width) / 2
+                anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: Commons.I18n.formatNumber((head.modelData - 1) % 10 + 1)
+                text: root.number(head.modelData)
                 color: head.here ? Commons.Color.background : Commons.Color.foreground
                 font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+              }
+              Text {
+                id: name
+                visible: parent.says
+                x: parent.badge
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, Math.max(0, parent.room))
+                textFormat: Text.PlainText
+                text: head.title
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                color: num.color
+                font { family: Style.font.family; pixelSize: Style.font.body }
               }
             }
             // The title bar, drawn up out of the workspace's top edge.
             Item {
-              anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: -2; rightMargin: -2 } // as wide as the outline
+              // As wide as the outline, or as a name needs while it is typed.
+              width: Math.max(head.width + 4, head.typing ? Style.space(220) : 0)
+              x: head.typing ? Math.max(panel.area.x + 4 - head.x, Math.min(panel.area.x + panel.area.w - 4 - width - head.x, -2)) : -2
+              anchors.bottom: parent.bottom
               height: parent.height * head.up
               visible: head.up > 0
               clip: true
@@ -1496,10 +1651,52 @@ Item {
                 width: parent.width; height: head.height
                 color: Commons.Color.accent
                 Text {
-                  anchors { left: parent.left; right: parent.right; leftMargin: 10; rightMargin: root.headH + 4; verticalCenter: parent.verticalCenter }
+                  id: digit
+                  visible: head.typing || head.title !== ""
+                  x: 10
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: root.number(head.modelData)
+                  color: Qt.alpha(Commons.Color.background, 0.7)
+                  font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+                }
+                Loader {
+                  active: head.typing
+                  anchors { left: digit.right; right: parent.right; leftMargin: 8; rightMargin: 10; top: parent.top; bottom: parent.bottom }
+                  sourceComponent: TextInput {
+                    id: field
+                    verticalAlignment: TextInput.AlignVCenter
+                    clip: true
+                    selectByMouse: true
+                    maximumLength: Names.LONGEST
+                    color: Commons.Color.background
+                    selectionColor: Commons.Color.background
+                    selectedTextColor: Commons.Color.accent
+                    font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+                    onTextChanged: root.draft = text
+                    Component.onCompleted: { text = root.draft; forceActiveFocus(); selectAll() }
+                    Keys.onPressed: function(event) {
+                      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { event.accepted = true; root.editDone(true) }
+                      else if (event.key === Qt.Key_Escape) { event.accepted = true; root.editDone(false) }
+                    }
+                    Text {
+                      visible: field.text === "" && field.preeditText === ""
+                      anchors { fill: parent; leftMargin: 3 }
+                      verticalAlignment: Text.AlignVCenter
+                      textFormat: Text.PlainText
+                      text: strings.t("name.hint")
+                      elide: Text.ElideRight
+                      color: Qt.alpha(Commons.Color.background, 0.6)
+                      font: field.font
+                    }
+                  }
+                }
+                Text {
+                  visible: !head.typing
+                  anchors { left: digit.visible ? digit.right : parent.left; right: parent.right; leftMargin: digit.visible ? 8 : 10; rightMargin: root.headH + 4; verticalCenter: parent.verticalCenter }
                   horizontalAlignment: Text.AlignLeft
                   textFormat: Text.PlainText
-                  text: strings.t("workspace").arg(Commons.I18n.formatNumber((head.modelData - 1) % 10 + 1))
+                  text: head.title || strings.t("workspace").arg(root.number(head.modelData))
                   elide: Text.ElideRight
                   color: Commons.Color.background
                   font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
@@ -1507,7 +1704,7 @@ Item {
                 Rectangle {
                   id: shut
                   readonly property bool hot: head.hot && (root.closeHot || (root.held !== null && root.held.close === head.modelData))
-                  visible: root.on(head.modelData).length > 0
+                  visible: !head.typing && root.on(head.modelData).length > 0
                   anchors { right: parent.right; rightMargin: 3; verticalCenter: parent.verticalCenter }
                   width: root.headH - 6; height: width
                   radius: Math.min(Style.cornerRadius, width / 2)
@@ -1555,7 +1752,7 @@ Item {
           // Windows sliding under a resting pointer are not a choice.
           property real lx: -1
           property real ly: -1
-          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.closeHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
+          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.editing ? Qt.ArrowCursor : root.closeHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
           onPressed: function(m) { root.panStop(); root.press(m.x, m.y) }
           onWheel: function(e) {
             // Qt rounds a finger's small steps to 0 px, but not in angleDelta,
@@ -1656,7 +1853,7 @@ Item {
 
         BorderSurface {
           z: 950
-          readonly property bool found: root.wins.some(root.hit)
+          readonly property bool found: root.wins.some(root.hit) || root.ids.some(root.meant)
           x: panel.area.x + (panel.area.w - width) / 2
           y: panel.area.y + panel.area.h - height - 18
           width: Style.space(340)

@@ -21,6 +21,8 @@ Item {
   signal moveKey(int slot) // a key that moves a window to that one of the ten
   signal went(int n) // another workspace is in front now
   signal rested() // something about the windows changed a moment ago
+  // Which workspaces have windows, and which there are, as of a moment in ms.
+  signal counted(var used, var there, real at)
 
   // Something fullscreen gets the screen to itself while the overview is closed.
   readonly property bool fullscreen: covered(Hyprland.focusedMonitor)
@@ -68,8 +70,12 @@ Item {
   function plain(address) { return String(address).replace(/^0x/, "") }
   function windows() { return Hyprland.toplevels.values.filter(function(t) { return !root.gone[plain(t.address)] }) }
   property var asked: []
+  property real askedAt: 0
+  property bool askAgain: false
   function sweep() {
-    if (census.running) return
+    if (census.running) { askAgain = true; return }
+    askAgain = false
+    askedAt = Date.now()
     asked = windows().map(function(t) { return plain(t.address) })
     census.running = true
   }
@@ -78,14 +84,18 @@ Item {
     command: ["hyprctl", "-j", "clients"]
     stdout: StdioCollector {
       onStreamFinished: {
-        var there = {}, lost = false
-        try { JSON.parse(text).forEach(function(c) { there[root.plain(c.address)] = true }) } catch (e) { return }
+        var there = {}, lost = false, used = {}, are = {}
+        try { JSON.parse(text).forEach(function(c) { there[root.plain(c.address)] = true; if (c.workspace && c.workspace.id > 0) used[c.workspace.id] = true }) } catch (e) { return }
+        Hyprland.workspaces.values.forEach(function(w) { are[w.id] = true })
+        Hyprland.monitors.values.forEach(function(m) { if (m.activeWorkspace) are[m.activeWorkspace.id] = true })
         // Only those known before asking: a newer one is not in the answer yet.
         root.asked.forEach(function(id) { if (!there[id]) { root.gone[id] = true; lost = true } })
         root.asked = []
         if (lost) { settle.restart(); if (!root.watching) root.rested() }
+        root.counted(used, are, root.askedAt)
       }
     }
+    onExited: if (root.askAgain) Qt.callLater(root.sweep)
   }
 
   function toplevelFor(id) {

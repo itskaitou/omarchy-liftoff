@@ -1,0 +1,39 @@
+#!/usr/bin/env node
+// A desktop in a file ($FAKE_DESK), for the tests of bin/liftoff: it answers as
+// hyprctl does, and does what the Lua it is sent says.
+const fs = require("fs"), file = process.env.FAKE_DESK, D = JSON.parse(fs.readFileSync(file, "utf8"))
+const args = process.argv.slice(2), out = v => console.log(typeof v === "string" ? v : JSON.stringify(v))
+const what = args.filter(a => a !== "-j")
+const spaces = () => {
+  const l = new Map()
+  for (const m of D.monitors) l.set(m.active, m.name)
+  for (const w of D.windows) l.set(w.ws, D.homes[w.ws] || D.monitors[0].name)
+  return [...l].map(([id, monitor]) => ({ id, name: String(id), monitor, windows: D.windows.filter(w => w.ws === id).length }))
+}
+if (what[0] === "instances") out(D.instances || [{ instance: "one" }])
+else if (what[0] === "monitors") out(D.monitors.map((m, id) => ({ id, name: m.name, focused: m.focused === true, activeWorkspace: { id: m.active, name: String(m.active) }, width: 1600, height: 1000, scale: 1 })))
+else if (what[0] === "workspaces") out(spaces())
+else if (what[0] === "clients") out(D.windows.map((w, i) => ({
+  address: w.id, mapped: true, workspace: { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: [100, 900],
+  floating: false, fullscreen: 0, focusHistoryID: i, pid: w.pid || 999999 + i, grouped: w.grouped || []
+})))
+else if (what[0] === "plugin") out("no plugins loaded")
+else if (what[0] === "dispatch") {
+  D.log.push(what[1])
+  const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)/g
+  for (const [, a, b, ws, id, space, monitor, go] of what[1].matchAll(step)) {
+    if (D.deaf) continue
+    if (a) {
+      if (spaces().some(w => w.id === +b)) { out(`workspace ${b} exists`); process.exit(1) }
+      D.windows.forEach(w => { if (w.ws === +a) w.ws = +b })
+      D.monitors.forEach(m => { if (m.active === +a) m.active = +b })
+      D.homes[b] = D.homes[a]; delete D.homes[a]
+    } else if (ws) {
+      const w = D.windows.find(w => w.id === id)
+      for (const v of D.windows) if (v === w || (w.grouped || []).includes(v.id)) { if (!spaces().some(s => s.id === +ws)) D.homes[ws] = D.homes[v.ws]; v.ws = +ws }
+    } else if (space) D.homes[space] = monitor
+    else if (go) D.monitors.find(m => m.focused).active = +go
+  }
+  fs.writeFileSync(file, JSON.stringify(D))
+  out("ok")
+} else { out("unknown request"); process.exit(1) }

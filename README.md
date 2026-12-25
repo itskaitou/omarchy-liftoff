@@ -41,10 +41,43 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | `Super + W` | close the window you point at |
 | `Super + Shift + 1` to `0` | move the window you point at to that workspace |
 | Two fingers sideways | go along a column at a time, with more workspaces than fit |
-| Type | find a window, Enter goes to it |
+| Double-click a title bar, or `F2` | name the workspace. Enter keeps it, Esc does not |
+| Type | find a window, or a workspace by its name; Enter goes there |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
+
+### Workspace names
+
+A name stands beside the number whenever the overview is up. It goes along when you rearrange workspaces, and goes away once the last window on it does. Hyprland's own workspace names, and your bar, are left as they are.
+
+## From the command line
+
+`setup.sh on` also adds a `liftoff` command. `liftoff help` has all of it on one screen, `liftoff help apply` and so on the rest.
+
+```bash
+liftoff state                          # every workspace and window
+liftoff name 1 "Trading"               # shows in the overview at once
+liftoff focus trading
+liftoff move spotify 4                 # you stay where you are
+liftoff swap 2 5                       # names go along
+liftoff compact                        # 1, 4, 7 become 1, 2, 3
+liftoff undo                           # the last swap, compact or apply
+```
+
+Everything takes `--json`. It needs Python 3, and nothing beyond that.
+
+## Tidy up with your agent
+
+Ask a coding agent to tidy your workspaces, and it can sort the windows and name the workspaces the way you like it. [`skill/SKILL.md`](skill/SKILL.md) tells it how. For Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills && ln -s ~/.config/omarchy/plugins/itskaitou.liftoff/skill ~/.claude/skills/liftoff
+```
+
+Other agents have a skills folder of their own, or just tell yours to run `liftoff help`. The first time it asks you a few questions and writes down your rules in `~/.config/omarchy/liftoff-tidy.md`, which you can edit. `liftoff undo` puts everything back.
+
+An agent that tidies gets to see your window titles and the folders your terminals are in.
 
 ## Make it yours
 
@@ -58,6 +91,8 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 ## Good to know
 
 - Pictures of your windows stay in memory and are never saved or sent anywhere.
+- Workspace names, and the last 20 you typed, are in `~/.local/state/omarchy/liftoff-workspaces.json`. They last until you log out, like the windows.
+- A click on a title bar goes to that workspace after a short moment, in case it is half of a double click. A click below it goes at once.
 - It stands by, unseen, so a swipe starts at once. That costs some memory and no CPU, and it steps aside while something is fullscreen.
 - The Hyprland plugin only fits the Hyprland it was built for. After an update it is built again at the next login.
 - After `omarchy plugin update`, log out and in to get the new version.
@@ -80,7 +115,7 @@ omarchy plugin remove itskaitou.liftoff
 `tools/try.sh on` puts the last commit on your desktop, `off` takes it away.
 
 ```bash
-node --test tests/lib.test.mjs
+node --test tests/*.test.mjs
 cmake -S native -B build && cmake --build build && ctest --test-dir build
 ```
 
