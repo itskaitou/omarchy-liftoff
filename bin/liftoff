@@ -295,12 +295,13 @@ class Desk:
 
     def window(self, spec):
         """By address, or by part of a title or class that fits just one."""
+        found = []
         if spec == "active":
             found = [a for a, c in self.windows.items() if c.get("focusHistoryID") == 0]
-        elif re.fullmatch(r"(0x)?[0-9a-fA-F]{6,}", spec):
+        elif re.fullmatch(r"(0x)?[0-9a-fA-F]{6,}", spec):  # or a word like "facade"
             address = "0x" + spec.lower().removeprefix("0x")
             found = [address] if address in self.windows else []
-        else:
+        if not found and spec != "active" and not spec.startswith("0x"):
             low = spec.lower()
             found = [a for a, c in self.windows.items() if low == c["class"].lower()] or [a for a, c in self.windows.items() if low in (c["class"] + "\n" + c["title"]).lower()]
         if not found:

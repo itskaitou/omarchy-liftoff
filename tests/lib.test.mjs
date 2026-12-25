@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
 const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops")
-const N = load("Names.js", "clean,parse,write,set,remember,renumber,swap,stale,same,LONGEST,RECENT")
+const N = load("Names.js", "clean,parse,write,set,room,remember,renumber,swap,stale,same,LONGEST,RECENT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -149,6 +149,8 @@ test("names of workspaces: the file, there and back", () => {
   assert.deepEqual(N.parse(N.write(d, "s"), "s"), d)
   assert.deepEqual(N.parse(N.write(d, "s"), "other"), { names: {}, recent: ["Comms"] }, "windows are gone after a login, what was typed is not")
   for (const bad of ["", "{", "null", "[]", '{"names":5,"recent":{}}', '{"session":"s","names":{"0":"a","x":"b","2":3,"3":"  "}}']) assert.deepEqual(N.parse(bad, "s"), { names: {}, recent: [] }, bad)
+  const rockets = "🚀".repeat(N.LONGEST)
+  assert.equal(N.clean(rockets + "🚀"), rockets, "as many as the command allows, none cut in half"); assert.equal(N.clean("a\ud83d"), "a"); assert.equal(N.room(rockets), rockets.length); assert.equal(N.room("abc"), N.LONGEST)
   assert.equal(N.clean("  a\n\t b  "), "a b"); assert.equal(N.clean(null), ""); assert.equal(N.clean("x".repeat(99)).length, N.LONGEST)
   assert.deepEqual(N.set({ 1: "a" }, 2, " b "), { 1: "a", 2: "b" }); assert.deepEqual(N.set({ 1: "a" }, 1, "  "), {})
   assert.deepEqual(N.remember(["a", "b"], "b"), ["b", "a"]); assert.deepEqual(N.remember(["a"], " "), ["a"]); assert.equal(N.remember([...Array(20)].map((_, i) => "n" + i), "new").length, N.RECENT)

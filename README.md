@@ -49,7 +49,7 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 
 ### Workspace names
 
-A name stands beside the number whenever the overview is up. It goes along when you rearrange workspaces, and goes away once the last window on it does. Hyprland's own workspace names, and your bar, are left as they are.
+A name stands beside the number in Grid and Strip; in Spread you can still search for it. It goes along when you rearrange workspaces, and goes away once the last window on it does. Hyprland's own workspace names, and your bar, are left as they are.
 
 ## From the command line
 

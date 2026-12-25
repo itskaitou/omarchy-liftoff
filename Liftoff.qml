@@ -1076,13 +1076,25 @@ Item {
   // A click on a title bar goes there, once it is sure not to be half of two: those
   // are for the name.
   property int tapped: 0
+  property var aside: null // the click that ended typing a name
   Timer { id: tapOver; interval: 300; onTriggered: { var ws = root.tapped; root.tapped = 0; if (ws && root.target === 1 && !root.held && !root.editing) root.jump(ws) } }
   function press(x, y) {
-    var again = tapped
+    var again = tapped, before = aside && Date.now() - aside.t < 400 && Math.hypot(x - aside.x, y - aside.y) < 8 ? aside : null
     tapped = 0
+    aside = null
     if (target !== 1 || p < 0.35 || swiping || dropped || swapped || held) return
     // A click next to a name being typed is only about that.
-    if (editing) { editDone(true); held = { none: true, dead: true, sx: x, sy: y }; return }
+    if (editing) {
+      aside = { head: headAt(x, y), x: x, y: y, t: Date.now() }
+      editDone(true)
+      held = { none: true, dead: true, sx: x, sy: y }
+      return
+    }
+    // Clicked twice, it is still only about that, or else about the next name.
+    if (before) {
+      if (!before.head) { held = { none: true, dead: true, sx: x, sy: y }; return }
+      again = before.head
+    }
     if (prefsOpen) { prefsOpen = false; return }
     // The second half of a double click on a close button is not about what came after.
     if (spent && Date.now() - spent.t < 700 && Math.hypot(x - spent.x, y - spent.y) < 8) return
@@ -1668,7 +1680,7 @@ Item {
                     verticalAlignment: TextInput.AlignVCenter
                     clip: true
                     selectByMouse: true
-                    maximumLength: Names.LONGEST
+                    maximumLength: Names.room(root.draft)
                     color: Commons.Color.background
                     selectionColor: Commons.Color.background
                     selectedTextColor: Commons.Color.accent
