@@ -177,7 +177,8 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 - Workspace names, and the last 20 you typed, are in `~/.local/state/omarchy/liftoff-workspaces.json`. They last until you log out, like the windows.
 - Your last session, with the apps, folders and window titles in it, is in `~/.local/state/omarchy/liftoff-last-session.json`, for you alone to read. With *On login* on Off it is not kept.
 - A click on a title bar goes to that workspace after a short moment, in case it is half of a double click. A click below it goes at once.
-- It stands by, unseen, so a swipe starts at once. That costs some memory and no CPU, and it steps aside while something is fullscreen.
+- It stands by, unseen, so a swipe starts at once. That costs graphics memory (hundreds of MB with many windows) and no CPU, and it steps aside while something is fullscreen.
+- Not used for five minutes, it gives that memory back, and the next swipe starts about a tenth of a second later. `"standby"` in `~/.config/omarchy/liftoff.json` is after how many minutes: `0` for right away, `"always"` for never.
 - The Hyprland plugin only fits the Hyprland it was built for. After an update it is built again at the next login.
 - After `omarchy plugin update`, log out and in to get the new version.
 - Windows are asked to close, so one with unsaved work can still ask you first. Then it comes back, says that it asked to stay open, and you land right on its question. Not if you went elsewhere meanwhile.

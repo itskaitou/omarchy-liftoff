@@ -10,6 +10,7 @@ Item {
 
   // Set while the overview is up: only then is it worth following changes.
   property bool watching: false
+  property bool waking: false // nothing was standing by, all pictures are new
   property int borderSize: 2
 
   signal changed()
@@ -75,7 +76,8 @@ Item {
         }
         Timer {
           // The first may be refused as well, and nobody says so: while a window closes, the one beside it grows.
-          interval: view.lost ? 30 : view.tries < 6 ? 50 : 400
+          // With everything to be made at once it takes longer, and asking again would start it over.
+          interval: view.lost ? 30 : root.waking && !view.tries ? 130 : view.tries < 6 ? 50 : 400
           repeat: true
           running: view.toplevel !== null && !photo.hush && !root.awake[photo.windowId] && !view.hasContent && view.tries < 14
           onTriggered: { view.tries++; view.lost = false; view.renew() }

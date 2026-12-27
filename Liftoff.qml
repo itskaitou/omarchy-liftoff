@@ -73,6 +73,7 @@ Item {
       property string travel: "medium"
       property string names: "show"
       property string onLogin: "ask"
+      property var standby: 5
     }
   }
   // Hand-edited values that mean nothing fall back to the default.
@@ -81,7 +82,8 @@ Item {
     swipe: stored.swipe === "snap" ? "snap" : "follow",
     travel: Motion.TRAVEL[stored.travel] ? stored.travel : "medium",
     names: stored.names === "hide" ? "hide" : "show",
-    onLogin: ["ask", "auto", "off"].indexOf(stored.onLogin) !== -1 ? stored.onLogin : "ask"
+    onLogin: ["ask", "auto", "off"].indexOf(stored.onLogin) !== -1 ? stored.onLogin : "ask",
+    standby: stored.standby === "always" ? Infinity : typeof stored.standby === "number" && stored.standby >= 0 ? stored.standby : 5 // minutes
   })
   function choose(key, value) {
     if (key === "view") rebase(function() { stored.view = value; look = cur; pan = middle(cur); panStop() })
@@ -1056,8 +1058,36 @@ Item {
   // brought up to date whenever windows come, go or move. Nothing is drawn or
   // captured in between.
   property bool standby: false
+  // It takes hundreds of MB of graphics memory though, so unused for a while it lets
+  // go of all that. The next opening is a little later, and then it stands by again.
+  property bool asleep: false
+  function rest() {
+    if (shown || asleep || !desktop) return
+    asleep = true
+    clear()
+    restEnd.restart()
+  }
+  function clear() { snap = null; disp = {}; raw = {}; off = {} }
+  Timer { id: unused; interval: Math.min(root.prefs.standby * 60000, 2e9); running: !root.shown && !root.asleep && root.prefs.standby !== Infinity; onTriggered: root.rest() }
+  // Only a frame gives back what was drawn, and without a window there is none: so the window goes after it.
+  Timer { id: restEnd; interval: 250; onTriggered: { root.standby = false; sweepSoon.restart() } }
+  // And the graphics driver keeps what it was given back, to use again. It looks through that for what is
+  // older than 2 seconds only when something else is freed, and in a shell where nothing moves that may
+  // take hours. So then a window of one clear pixel comes and goes, under everything.
+  Timer { id: sweepSoon; interval: 3500; onTriggered: { broom.visible = true; swept.restart() } }
+  Timer { id: swept; interval: 200; onTriggered: broom.visible = false }
+  PanelWindow {
+    id: broom
+    visible: false
+    implicitWidth: 1; implicitHeight: 1
+    color: "transparent"
+    exclusionMode: ExclusionMode.Ignore
+    mask: Region {}
+    WlrLayershell.namespace: "liftoff-rest"
+    WlrLayershell.layer: WlrLayer.Background
+  }
   function prepare() {
-    if (shown || !desktop) return
+    if (shown || asleep || !desktop) return
     var s = desktop.fullscreen ? null : desktop.snapshot()
     if (!s) { standby = false; return }
     snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}; pan = middle(cur); panStop()
@@ -1083,12 +1113,15 @@ Item {
     revealed = false
     hush = { x: 0, v: 0 }
     drawn = 0; lag = 0; lagVel = 0
-    marks = []; frames = 0; slow = 0; worst = 0; mark("begin")
+    marks = []; frames = 0; slow = 0; worst = 0; mark(asleep ? "begin rested" : "begin")
+    var woken = asleep
+    asleep = false; restEnd.stop(); sweepSoon.stop()
+    if (desktop.waking !== undefined) desktop.waking = woken
     shown = true
     desktop.watching = true
     if (standby && panel.screen && panel.screen.name !== s.monitor) panel.remap()
-    // Only what is in front of you has to be of this very moment.
-    for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === cur) t.renew() }
+    // Only what is in front of you has to be of this very moment. Woken, all of it is: asking again only takes longer.
+    if (!woken) for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === cur) t.renew() }
     desktop.refresh()
     revealLate.again = false; revealLate.restart()
     compose()
@@ -1104,7 +1137,7 @@ Item {
   property real worst: 0
   function mark(what) { if (timing) marks.push(what + " " + (marks.length ? Date.now() - marks.t0 : (marks.t0 = Date.now(), 0))) }
   Component.onCompleted: if (timing) console.info("liftoff timing: loaded", Qt.resolvedUrl("."))
-  onRevealedChanged: if (revealed) mark("pictures")
+  onRevealedChanged: { if (revealed && desktop && desktop.waking) desktop.waking = false; if (revealed) mark("pictures") }
   function hide() {
     editDone(true)
     mark("closed")
@@ -1122,7 +1155,7 @@ Item {
     held = null; dropped = null; cardShut()
     if (desktop) desktop.watching = false
     prepare()
-    if (!standby) { snap = null; disp = {}; raw = {}; off = {} }
+    if (!standby) clear()
   }
   function aim(to, speed, pace) {
     target = to
@@ -1281,7 +1314,7 @@ Item {
   Timer {
     id: revealLate
     property bool again: false
-    interval: again ? 250 : 150
+    interval: again ? 250 : root.desktop && root.desktop.waking ? 220 : 150 // woken, the wallpaper has to be read again
     onTriggered: {
       if (root.revealed || !root.shown) return
       if (!again && root.unseen(root.on(root.cur)).some(function(id) { return root.desktop.toplevelFor(id) !== null })) { again = true; restart(); return }
@@ -2048,10 +2081,20 @@ Item {
 
         Rectangle { anchors.fill: parent; color: Commons.Color.background }
         Image {
+          // Small, so it can be there all the time: for when the real one, let go of at rest, takes long to come.
+          anchors.fill: parent
+          visible: backdrop.status !== Image.Ready
+          source: panel.wallpaper
+          sourceSize: Qt.size(Math.ceil(panel.decode.width / 4), Math.ceil(panel.decode.height / 4))
+          fillMode: Image.PreserveAspectCrop
+          asynchronous: true
+          retainWhileLoading: true
+        }
+        Image {
           id: backdrop
           anchors.fill: parent
-          retainWhileLoading: true
-          source: panel.wallpaper // kept decoded: a large one takes longer than a swipe
+          retainWhileLoading: !root.asleep
+          source: root.asleep ? "" : panel.wallpaper // kept decoded while standing by: a large one takes longer than a swipe
           sourceSize: panel.decode
           fillMode: Image.PreserveAspectCrop
           asynchronous: true
