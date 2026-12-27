@@ -13,6 +13,7 @@ Item {
   property color line: Commons.Color.foreground
   property int lineWidth: 2
   property bool dimmed: false
+  property real quiet: 1 // less, when it is about another workspace
   property bool pressed: false
   property bool lifted: false
   property bool live: false
@@ -28,7 +29,7 @@ Item {
   height: r ? r.nh : 0
   scale: r ? r.k : 1
   transformOrigin: Item.TopLeft
-  opacity: r ? r.o * fade * Math.max(0.0015, veil) : 0
+  opacity: r ? r.o * fade * quiet * Math.max(0.0015, veil) : 0
 
   property real fade: dimmed ? 0.14 : 1
   Behavior on fade { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }

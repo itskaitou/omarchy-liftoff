@@ -12,6 +12,9 @@ Item {
   property url wallpaper
   property size decode
   property bool dimmed: false
+  property real quiet: 1  // less, when it is about another one
+  property real raised: 0 // it is about this one
+  property real cover: 0  // a plain surface, for as long as there is nothing on it
 
   visible: r !== null && r.o > 0.004
   x: r ? r.x : 0
@@ -20,11 +23,11 @@ Item {
   height: area.h
   scale: r ? r.k : 1
   transformOrigin: Item.TopLeft
-  opacity: r ? r.o * fade : 0
+  opacity: r ? r.o * fade * quiet : 0
   property real fade: dimmed ? 0.22 : 1
   Behavior on fade { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
 
-  RectangularShadow { anchors.fill: parent; blur: 60; offset.y: 12; color: Qt.rgba(0, 0, 0, 0.22) }
+  RectangularShadow { anchors.fill: parent; blur: 60 + 40 * root.raised; offset.y: 12 + 16 * root.raised; color: Qt.rgba(0, 0, 0, 0.22 + 0.2 * root.raised) }
   Rectangle { anchors.fill: parent; anchors.margins: -3; color: Qt.alpha(Commons.Color.foreground, 0.26) }
   Rectangle {
     anchors.fill: parent
@@ -40,5 +43,6 @@ Item {
       asynchronous: true
       mipmap: true
     }
+    Rectangle { anchors.fill: parent; visible: root.cover > 0; color: Qt.alpha(Commons.Color.background, 0.78 * root.cover) }
   }
 }

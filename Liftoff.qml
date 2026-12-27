@@ -211,26 +211,54 @@ Item {
   }
 
   // ---- going to a workspace that is being opened, or that someone asked for
-  // Up, if we are not there yet. The workspace takes its place among the others, with
-  // its name, empty until everything on it is there and has been drawn. A moment to
-  // see it, and down into it. Unless you went somewhere else meanwhile: then it is
-  // finished all the same, and you stay where you are.
+  // Up, if we are not there yet, and straight towards it. The workspace takes its place
+  // among the others, which step back, with its name, empty until everything on it is
+  // there and has been drawn. Once that is all to be seen, a moment to look at it, and
+  // down into it. Unless you went somewhere else meanwhile: then it is finished all the
+  // same, and you stay where you are.
   //
   // summoned is where we are to land, bloom the workspace as it is shown:
-  // { token, ws, name, made: it is being opened, lifted: we came up for it, grown, ready,
-  //   landing, fading }
+  // { token, ws, name, made: it is being opened, lifted: we came up for it, grown: it has
+  //   its place, ready, landing, fading }
   property var summoned: null // { token, name, made, ws: once it can be gone to, first, tries, at }
   property var bloom: null
   property real unveil: 1     // its windows, once there are pictures of them
+  // The one all this is about, for as long as it is.
+  readonly property int spot: bloom && bloom.grown && !bloom.fading && (summoned || bloom.landing) && (prefs.view !== "spread" || bloom.ready) ? bloom.ws : 0
+  property int lit: 0          // the last of those
+  onSpotChanged: { if (spot) lit = spot; tick.start() }
+  // Springs, see step(): how far the others have stepped back, and how much of it is
+  // there and how large. All of it goes with p, so that the desktop itself never shows any.
+  property var hush: ({ x: 0, v: 0 })
+  property var petal: ({ x: 1, v: 0 })
+  property var swell: ({ x: 1, v: 0 })
+  readonly property real quiet: 1 - 0.52 * hush.x * Math.max(0, Math.min(1, p * 1.6))
+  readonly property real swellTo: spot && !bloom.landing && !(bloom.made && bloom.ready) ? 1.02 : 1
+  onSwellToChanged: tick.start()
+  // Its outline and its name are there sooner than what is written on the others.
+  readonly property real early: Math.max(0.002, Math.min(1, (p - 0.3) / 0.35))
+  function bloomStep(dt) {
+    var go = function(s, to, w) {
+      if (s.x === to && s.v === 0) return s
+      var n = still ? [0, 0] : Motion.spring(s.x - to, s.v, w, dt)
+      return Math.abs(n[0]) < 0.0004 && Math.abs(n[1]) < 0.004 ? { x: to, v: 0 } : { x: to + n[0], v: n[1] }
+    }
+    var a = go(hush, spot ? 1 : 0, spot ? 36 : 40), b = go(petal, p > 0.3 || petal.x > 0 ? 1 : 0, 24), c = go(swell, swellTo, 17)
+    var busy = a !== hush || b !== petal || c !== swell
+    if (a !== hush) hush = a
+    if (b !== petal) petal = b
+    if (c !== swell) swell = c
+    return busy
+  }
   function blooming(ws) { return bloom !== null && bloom.made && !bloom.ready && bloom.ws === ws }
   function bloomed(change) { if (bloom) bloom = Object.assign({}, bloom, change) }
   function sprout(token, ws, name, made, lifted) {
-    witherOver.stop(); goBack.stop()
+    witherOver.stop(); goBack.stop(); unveiling.stop()
     bloom = { token: token, ws: ws, name: name, made: made, lifted: lifted, grown: false, ready: !made, landing: false, fading: false }
     summoned = { token: token, name: name, made: made, ws: made ? 0 : ws, first: "", tries: 0, at: 0 }
     unveil = made ? 0 : 1
     query = ""; summon = -1; ring = false
-    bud.restart()
+    plant()
     if (!made) descend.restart()
   }
   // `liftoff open` asks for it.
@@ -245,25 +273,24 @@ Item {
     sprout(token, ws, name, !there, !up)
     if (!up) { aim(1); openW = 23 } // nobody's hand is waiting for this one
   }
-  // Coming up it would be lost among all that moves, so it waits for most of that.
-  Timer { id: bud; interval: 16; repeat: true; onTriggered: if (!root.shown || !root.bloom) stop(); else if (root.p > 0.8 && !root.swiping) { stop(); root.grow() } }
-  function grow() {
-    var ws = bloom.ws, from = {}, strip = prefs.view === "strip"
+  // It has its place from the start, and that is where the way up leads: one movement.
+  function plant() {
+    var ws = bloom.ws, fresh = ids.indexOf(ws) === -1, up = p > 0.02
+    var change = function() {
+      snap = withBloom(Object.assign({}, snap, { ids: ids.slice() }))
+      if (prefs.view === "strip") look = ws
+      if (!up) { pan = middle(ws); panStop() } // on the desktop nothing shows of that
+    }
     bloomed({ grown: true })
-    if (ids.indexOf(ws) === -1 || (strip && look !== ws)) {
-      rebase(function() {
-        var fresh = ids.indexOf(ws) === -1
-        snap = withBloom(Object.assign({}, snap, { ids: ids.slice() }))
-        if (strip) look = ws
-        if (fresh) from["p" + ws] = shrunk(place(p)["p" + ws])
-      }, from)
-      slowly(18)
-    }
-    if (wide) {
-      var was = pan
-      reveal(ws)
-      if (pan !== was) slowly(18)
-    }
+    petal = { x: fresh ? 0 : 1, v: 0 }
+    swell = { x: fresh ? 0.94 : 1, v: 0 }
+    if (!up) { change(); compose(); return }
+    // Where the + was, if it comes after all others.
+    var d = disp.plus, w = snap.area.w, from = {}
+    if (fresh && prefs.view === "grid" && d && d.o && ws > ids[ids.length - 1]) from["p" + ws] = { x: d.x, y: d.y, k: d.nw / w, nw: w, nh: snap.area.h, o: 0.01 }
+    rebase(change, from)
+    reveal(ws)
+    slowly(18)
   }
   function slowly(pace) { for (var k in off) { off[k].pace = pace; off[k].calm = true } }
   function shrunk(r) { var z = 0.8; return { x: r.x + r.nw * r.k * (1 - z) / 2, y: r.y + r.nh * r.k * (1 - z) / 2, k: r.k * z, nw: r.nw, nh: r.nh, o: 0 } }
@@ -275,13 +302,15 @@ Item {
   function wither() {
     var ws = bloom.ws, back = bloom.lifted && summoned !== null
     summoned = null
-    bud.stop(); descend.stop()
+    descend.stop(); unveiling.stop()
     if (shown && snap && bloom.grown && ids.indexOf(ws) !== -1 && ws !== cur && !on(ws).length) {
       if (look === ws) rebase(function() { look = cur })
       rebase(function() { bloomed({ fading: true }) })
       witherOver.restart()
-    } else bloom = null
-    unveil = 1
+    } else {
+      rebase(function() { bloom = null })
+      unveil = 1
+    }
     if (back) goBack.restart()
   }
   Timer {
@@ -290,7 +319,8 @@ Item {
     onTriggered: {
       var b = root.bloom
       if (!b || !b.fading) return
-      if (!root.shown || !root.snap) { root.bloom = null; return }
+      if (!root.shown || !root.snap) { root.bloom = null; root.unveil = 1; return }
+      root.unveil = 1
       root.rebase(function() { root.bloom = null; root.snap = Object.assign({}, root.snap, { ids: root.ids.filter(function(n) { return n !== b.ws }) }) })
     }
   }
@@ -326,16 +356,17 @@ Item {
         var o = root.off["p" + s.ws], ready = !o || (Math.abs(o.x) < 3 && Math.abs(o.y) < 3 && Math.abs(o.k) < 0.003)
         for (var i = 0; i < thumbs.count && ready; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === s.ws && !t.ready) ready = false }
         if (!ready && s.tries++ < 28) return
+        // And all of it to be seen: we never go down into something half there.
+        if (root.unveil < 1) { if (!unveiling.running) unveiling.restart(); return }
         s.at = Date.now()
-        if (s.made) unveiling.restart()
         return
       }
-      if (Date.now() - s.at < (s.made ? 330 : 250)) return
+      if (Date.now() - s.at < (s.made ? 200 : 260)) return
       stop()
       root.touchdown(s)
     }
   }
-  NumberAnimation { id: unveiling; target: root; property: "unveil"; to: 1; duration: Style.duration(150); easing.type: Easing.OutCubic }
+  NumberAnimation { id: unveiling; target: root; property: "unveil"; to: 1; duration: Style.duration(170); easing.type: Easing.OutCubic }
   function touchdown(s) {
     if (ids.indexOf(s.ws) === -1) { // on another monitor after all
       bloom = null
@@ -518,16 +549,19 @@ Item {
     return false
   }
 
+  function nearer(out, ws, z, up) {
+    var q = out["p" + ws], mx = q.x + q.nw * q.k / 2, my = q.y + q.nh * q.k / 2
+    var grow = function(o) { o.x = mx + (o.x - mx) * z; o.y = my + (o.y - my) * z - up; o.k *= z }
+    if (prefs.view !== "spread") on(ws).forEach(function(w) { if (out["w" + w.id]) grow(out["w" + w.id]) })
+    grow(q)
+    return q
+  }
   function place(at) {
     var out = layout(at, wins)
     var q = risen ? out["p" + risen] : null
-    if (q) {
-      // Towards you by a few px, whatever its size.
-      var z = 1 + 7 / Math.max(120, q.nw * q.k), mx = q.x + q.nw * q.k / 2, my = q.y + q.nh * q.k / 2
-      var up = function(o) { o.x = mx + (o.x - mx) * z; o.y = my + (o.y - my) * z - 2; o.k *= z }
-      on(risen).forEach(function(w) { if (out["w" + w.id]) up(out["w" + w.id]) })
-      up(q)
-    }
+    // Towards you by a few px, whatever its size.
+    if (q) nearer(out, risen, 1 + 7 / Math.max(120, q.nw * q.k), 2)
+    if (bloom && bloom.grown && !bloom.fading && out["p" + bloom.ws]) nearer(out, bloom.ws, 1 + (swell.x - 1) * Math.max(0, Math.min(1, at)), 0).o *= petal.x
     if (bloom && bloom.fading && out["p" + bloom.ws]) out["p" + bloom.ws] = shrunk(out["p" + bloom.ws])
     part(out)
     return out
@@ -704,6 +738,7 @@ Item {
     }
     if (target === 1 && panStep(dt)) busy = true
     if (flingStep(dt)) busy = true
+    if (bloomStep(dt)) busy = true
     for (var k in off) {
       var f = off[k], alive = false
       for (var i = 0; i < keys.length; i++) {
@@ -767,8 +802,8 @@ Item {
     superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
     sel = favourite(cur)
-    if (bloom && !bloom.grown) bud.restart()
     revealed = false
+    hush = { x: 0, v: 0 }
     drawn = 0; lag = 0; lagVel = 0
     marks = []; frames = 0; slow = 0; worst = 0; mark("begin")
     shown = true
@@ -1661,7 +1696,11 @@ Item {
           model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids }
           Plate {
             required property int modelData
-            z: root.carrying(modelData) ? 700 : modelData === root.big ? 20 : 10
+            readonly property bool blooms: root.bloom !== null && root.bloom.ws === modelData
+            z: root.carrying(modelData) ? 700 : modelData === root.big ? 20 : modelData === root.lit && root.hush.x > 0 ? 15 : 10
+            quiet: modelData === root.lit ? 1 : root.quiet
+            raised: modelData === root.lit ? root.hush.x : 0
+            cover: blooms && root.bloom.made ? (1 - root.unveil) * Math.max(0, Math.min(1, root.p)) : 0
             r: root.disp["p" + modelData] || null
             area: panel.area
             screen: Qt.size(panel.width, panel.height)
@@ -1678,7 +1717,7 @@ Item {
           z: 12
           x: b.x; y: b.y; width: b.w; height: b.h
           visible: opacity > 0
-          opacity: b.o * root.labels
+          opacity: b.o * root.labels * root.quiet
           radius: Style.cornerRadius
           color: Qt.alpha(Commons.Color.background, hot ? 0.8 : 0.4)
           border.width: hot ? 2 : 1
@@ -1716,7 +1755,7 @@ Item {
           z: 12
           x: b.x; y: b.y; width: b.w; height: b.h
           visible: opacity > 0
-          opacity: b.o * root.labels
+          opacity: b.o * root.labels * root.quiet
           radius: Style.cornerRadius
           color: Qt.alpha(Commons.Color.background, 0.3)
           border.width: 1
@@ -1743,6 +1782,7 @@ Item {
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
             readonly property bool carried: w !== null && root.carrying(w.ws)
             pressed: root.pressed === modelData
+            quiet: w !== null && w.ws === root.lit ? 1 : root.quiet
             veil: w !== null && root.bloom !== null && w.ws === root.bloom.ws ? root.unveil : 1
             live: root.shown && root.revealed && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
@@ -1762,37 +1802,66 @@ Item {
           z: root.carrying(root.cur) ? 780 : 310
           x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
           visible: opacity > 0
-          opacity: root.prefs.view === "spread" ? 0 : root.labels * b.o
+          opacity: root.prefs.view === "spread" || root.cur === root.spot ? 0 : root.labels * b.o * root.quiet
           color: "transparent"
           border.width: 2
           border.color: Commons.Color.foreground
         }
         Rectangle {
-          // the one that is being opened, or gone to: it breathes until it is all there
+          // the one that is being opened, or gone to
           id: glow
           readonly property int ws: root.bloom && root.bloom.grown && !root.bloom.fading && root.prefs.view !== "spread" ? root.bloom.ws : 0
           property int last: 0
           onWsChanged: if (ws) last = ws
           readonly property var b: root.box("p" + last)
-          readonly property bool waits: ws > 0 && !root.bloom.ready && !root.still
-          property real breath: 1
-          SequentialAnimation on breath {
-            running: root.shown && glow.waits
-            loops: Animation.Infinite
-            NumberAnimation { to: 0.4; duration: 520; easing.type: Easing.InOutSine }
-            NumberAnimation { to: 1; duration: 520; easing.type: Easing.InOutSine }
-          }
-          onWaitsChanged: if (!waits) exhale.restart()
-          NumberAnimation { id: exhale; target: glow; property: "breath"; to: 1; duration: Style.duration(120) }
           z: 311
-          x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
+          x: b.x - 3; y: b.y - 3; width: b.w + 6; height: b.h + 6
           visible: opacity > 0
-          opacity: root.labels * b.o * breath * shows
+          opacity: root.early * b.o * shows
           property real shows: ws ? 1 : 0
           Behavior on shows { NumberAnimation { duration: Style.duration(120) } }
           color: "transparent"
-          border.width: 2
+          border.width: 3
           border.color: Commons.Color.accent
+        }
+        Column {
+          // Its name, in the middle of it for as long as there is nothing else, over a
+          // line that breathes until it is all there.
+          readonly property bool waits: glow.ws > 0 && root.bloom.made
+          z: 99 // the windows come over it
+          x: glow.b.x + (glow.b.w - width) / 2; y: glow.b.y + (glow.b.h - height) / 2
+          width: Math.max(0, glow.b.w - 2 * Style.space(14))
+          spacing: Style.space(12)
+          visible: waits && opacity > 0
+          opacity: waits ? root.early * glow.b.o * Math.max(0, 1 - 2 * root.unveil) : 0
+          Text {
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            textFormat: Text.PlainText
+            text: parent.waits ? root.bloom.name : ""
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            color: Commons.Color.foreground
+            font { family: Style.font.family; pixelSize: Math.round(Style.font.title * 1.4); bold: true }
+          }
+          Rectangle {
+            id: breath
+            property real air: 1
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Style.space(56); height: 3
+            color: Qt.alpha(Commons.Color.accent, 0.22)
+            Rectangle {
+              anchors.centerIn: parent
+              width: Math.round(parent.width * breath.air / 2) * 2; height: parent.height
+              color: Commons.Color.accent
+            }
+            SequentialAnimation on air {
+              running: root.shown && !root.still && glow.ws > 0 && root.bloom.made && !root.bloom.ready
+              loops: Animation.Infinite
+              NumberAnimation { to: 0.25; duration: 620; easing.type: Easing.InOutSine }
+              NumberAnimation { to: 1; duration: 620; easing.type: Easing.InOutSine }
+            }
+          }
         }
         Rectangle {
           // the workspace you are about to pick up, or have
@@ -1881,7 +1950,8 @@ Item {
             z: root.carrying(modelData) ? 805 : typing ? 812 : 330
             x: b.x; y: b.y - root.headH
             visible: opacity > 0
-            opacity: root.labels * b.o
+            readonly property bool lit: root.spot === modelData
+            opacity: b.o * (lit ? root.early : root.labels * (modelData === root.lit ? 1 : root.quiet))
             width: b.w; height: root.headH
             property real up: hot ? 1 : 0
             Behavior on up { NumberAnimation { duration: Style.duration(head.hot ? 80 : 60); easing.type: Easing.OutCubic } }
@@ -1892,8 +1962,8 @@ Item {
               readonly property real room: head.width - badge - 8
               readonly property bool says: head.title !== "" && room >= Style.space(24)
               width: badge + (says ? name.width + 8 : 0); height: Style.space(19)
-              radius: head.here ? 0 : Style.cornerRadius
-              color: head.here ? Commons.Color.foreground : Qt.alpha(Commons.Color.background, 0.86) // it lies on the wallpaper
+              radius: head.here && !head.lit ? 0 : Style.cornerRadius
+              color: head.lit ? Commons.Color.accent : head.here ? Commons.Color.foreground : Qt.alpha(Commons.Color.background, 0.86) // it lies on the wallpaper
               opacity: 1 - head.up
               Text {
                 id: num
@@ -1901,7 +1971,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
                 text: root.number(head.modelData)
-                color: head.here ? Commons.Color.background : Commons.Color.foreground
+                color: head.here || head.lit ? Commons.Color.background : Commons.Color.foreground
                 font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
               }
               Text {
@@ -1915,7 +1985,7 @@ Item {
                 elide: Text.ElideRight
                 maximumLineCount: 1
                 color: num.color
-                font { family: Style.font.family; pixelSize: Style.font.body }
+                font { family: Style.font.family; pixelSize: Style.font.body; bold: head.lit }
               }
             }
             // The title bar, drawn up out of the workspace's top edge.
@@ -2035,7 +2105,7 @@ Item {
             selected: root.ring && root.summon < 0 && root.sel === modelData
             room: Math.max(0, Math.round(b.w - (below ? 0 : 10)))
             visible: opacity > 0 && room >= 60
-            opacity: root.labels * b.o * (w !== null && root.bloom !== null && w.ws === root.bloom.ws ? root.unveil : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
+            opacity: root.labels * b.o * (w !== null && w.ws === root.lit ? 1 : root.quiet) * (w !== null && root.bloom !== null && w.ws === root.bloom.ws ? root.unveil : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
             x: Math.round(b.x + (b.w - width) / 2)
             y: Math.round(below ? b.y + b.h + 6 : b.y + b.h - height - 6)
           }
@@ -2118,14 +2188,15 @@ Item {
               readonly property bool used: here || count > 0
               readonly property bool own: railBox.taking && root.held.ws === n
               readonly property bool hot: railBox.taking && railBox.aimed === n
-              readonly property color ink: hot || (here && !own) ? Commons.Color.background : own ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 1 : 0.45)
+              readonly property bool lit: root.spot === n
+              readonly property color ink: hot || lit || (here && !own) ? Commons.Color.background : own ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 1 : 0.45)
               x: index * (railBox.r.w + railBox.r.gap)
               width: railBox.r.w; height: railBox.r.h
               opacity: root.snap !== null && root.desktop && root.desktop.elsewhere(n) ? 0.3 : 1
               Rectangle {
                 anchors.fill: parent
                 radius: Style.cornerRadius
-                color: cell.here && !cell.hot && !cell.own ? Commons.Color.foreground : "transparent"
+                color: cell.lit ? Commons.Color.accent : cell.here && !cell.hot && !cell.own ? Commons.Color.foreground : "transparent"
                 border.width: cell.own ? 2 : 1
                 border.color: cell.own ? Commons.Color.accent : railBox.taking && !cell.used && !cell.hot ? Qt.alpha(Commons.Color.foreground, 0.3) : "transparent"
               }
@@ -2134,7 +2205,7 @@ Item {
                 textFormat: Text.PlainText
                 text: Commons.I18n.formatNumber(cell.index + 1)
                 color: cell.ink
-                font { family: Style.font.family; pixelSize: Style.font.body; bold: cell.used || cell.hot }
+                font { family: Style.font.family; pixelSize: Style.font.body; bold: cell.used || cell.hot || cell.lit }
               }
               Row {
                 anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 5 }
