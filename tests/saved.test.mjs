@@ -1,5 +1,6 @@
 import { mkdtempSync, mkdirSync, copyFileSync, chmodSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync, statSync } from "node:fs"
 import { spawnSync, spawn } from "node:child_process"
+import { createServer } from "node:net"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
 import { join, delimiter } from "node:path"
@@ -133,6 +134,43 @@ test("open: out of sight, and then all of it at once", () => {
   assert.deepEqual([o.workspace, o.arranged, e.on(4).length, e.now().windows.length, e.now().monitors[0].active], [4, true, 3, 3, 4]); assert.deepEqual(e.names(), { 4: "Trading" })
   assert.ok(e.now().log.filter(l => l.includes("exec_cmd")).every(l => l.includes('"1 silent"'))); assert.equal(goes(e).length, 1); assert.match(goes(e)[0], /workspace = "4", id = 2 [\s\S]*workspace = "1", id = 4 [\s\S]*focus/)
   const n = desk({ monitors: [{ name: "eDP-1", active: 4, focused: true }] }); n.put("none", { layout: { exec: ["no-such-app"] } }); n.run(["open", "none", "--ws", "6"]); assert.equal(n.now().monitors[0].active, 4, "nothing came: you stay"); assert.deepEqual(n.names(), {})
+})
+// The overview, as far as the command can tell: it answers in events on Hyprland's socket. says: what to "open", "focus" and "ready".
+async function overview(d, says) {
+  mkdirSync(d.at("run/hypr/one"), { recursive: true })
+  const heard = [], links = []; let seen = 0
+  const server = createServer(l => { links.push(l); l.on("error", () => {}) }); await new Promise(r => server.listen(d.at("run/hypr/one/.socket2.sock"), r))
+  const look = setInterval(() => {
+    let log; try { log = d.now().log } catch { return } // being written
+    for (; seen < log.length; seen++) {
+      const m = /^hl\.dsp\.event\("liftoff ((?:\\.|[^"\\])*)"\)$/.exec(log[seen]); if (!m) continue
+      const e = JSON.parse(m[1].replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(+n))); heard.push({ ...e, after: seen })
+      for (const is of says[e.do] || []) links.at(-1).write(`custom>>something else\ncustom>>liftoff {"re": "other", "is": "stayed"}\ncustom>>liftoff ${JSON.stringify({ re: e.token, is })}\n`)
+    }
+  }, 10)
+  const run = args => new Promise(r => { let out = ""; const p = spawn(cli, [...args, "--json"], { env: d.env }); p.stdout.on("data", x => out += x); p.on("exit", code => { for (const w of d.now().windows) if (w.pid) procs.push(w.pid); r({ code, ...JSON.parse(out) }) }) })
+  return { run, heard, does: () => heard.map(h => h.do), end: () => { clearInterval(look); links.forEach(l => l.destroy()); server.close() } }
+}
+const goes = d => d.now().log.filter(l => /dsp\.focus\(/.test(l))
+const busy = { windows: [{ id: "0xa1", ws: 1, cls: "foot", title: "busy" }] }
+test("open: the overview takes you there", async () => {
+  const d = desk(busy), o = await overview(d, { open: ["coming"], ready: ["here", "landed"], focus: ["coming", "landed"] }); d.put("trading", TRIO)
+  try {
+    const r = await o.run(["open", "trading"]); assert.deepEqual([r.action, r.workspace, r.arranged, r.in_front], ["opened", 2, true, true]); assert.deepEqual(goes(d), [], "it goes there, not the command")
+    const [up, there] = o.heard; assert.deepEqual([o.does(), up.ws, up.name, there.ws, up.token === there.token, there.first === d.on(2)[0].id], [["open", "ready"], 2, "Trading", 2, true, true])
+    assert.ok(d.now().log.findIndex(l => l.includes("exec_cmd")) > up.after && d.now().log.findLastIndex(l => /window\.(move|resize)|p\.place/.test(l)) < there.after, "up before anything starts, ready after everything has its place")
+    const f = await o.run(["open", "trading"]); assert.deepEqual([f.action, f.in_front, o.does().at(-1), goes(d)], ["focused", true, "focus", []])
+    d.set(q => { q.monitors[0].active = 2 }); assert.equal((await o.run(["open", "trading"])).in_front, true); assert.equal(o.heard.length, 3, "in front already: nothing to show")
+  } finally { o.end() }
+})
+test("open: you went elsewhere, it says no, it goes silent, and without it", async () => {
+  const with_ = async (says, args, then) => { const d = desk(busy), o = await overview(d, says); d.put("trading", TRIO); d.put("none", { layout: { exec: ["no-such-app"] } }); try { then(await o.run(args), o, d) } finally { o.end() } }
+  await with_({ open: ["coming"], ready: ["stayed"] }, ["open", "trading"], (r, o, d) => assert.deepEqual([r.ok, r.in_front, goes(d)], [true, false, []]))
+  await with_({ open: ["no"] }, ["open", "trading"], (r, o, d) => assert.deepEqual([r.in_front, o.does(), goes(d).length], [true, ["open"], 1]))
+  await with_({}, ["open", "trading"], (r, o, d) => assert.deepEqual([r.in_front, o.does(), goes(d).length], [true, ["open", "cancel"], 1]))
+  await with_({ open: ["coming"] }, ["open", "trading"], (r, o, d) => assert.deepEqual([r.in_front, o.does(), goes(d).length], [true, ["open", "ready"], 1]))
+  await with_({ open: ["coming"] }, ["open", "none"], (r, o, d) => assert.deepEqual([r.code, o.does(), /no-such-app is not installed/.test(o.heard[1].error), goes(d)], [1, ["open", "cancel"], true, []]))
+  for (const [flag, front] of [["--instant", true], ["--no-focus", false]]) await with_({ open: ["coming"] }, ["open", "trading", flag], (r, o, d) => assert.deepEqual([r.in_front, o.does(), goes(d).length], [front, [], front ? 1 : 0]))
 })
 test("open: --ws, --no-focus, --dry-run", () => {
   const d = desk({ windows: [{ id: "0xa1", ws: 1, cls: "foot", title: "busy" }] }); d.put("trading", TRIO)

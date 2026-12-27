@@ -284,60 +284,95 @@ Item {
     onExited: function(code) { if (code) root.complain(keptText.text); root.kept(ws, code === 0); root.loadSaved() }
   }
   // On workspace n, which nothing is on, or one that is free. The command puts it
-  // together out of sight and goes nowhere: until that is done, what is new is
-  // left out here too. Says `opened` when there is something to go to.
-  signal opened(string slug, int ws, string first, bool fine)
+  // together out of sight and goes nowhere: until it says that is done, what is new
+  // is left out here too. Says `opened` when there is something to go to. The token
+  // is what both sides call this one time.
+  signal opened(string token, int ws, string first, bool fine)
   property var building: null // the windows there were before
-  function openSaved(slug, n) {
-    if (opening.running) return false
+  property var arriving: null // { token, ws, first }
+  function build(token, wait) {
     var had = {}
     windows().forEach(function(t) { had[plain(t.address)] = true })
     building = had
-    opening.slug = slug
-    opening.ws = n
-    opening.first = ""
+    arriving = { token: token, ws: 0, first: "" }
+    openShow.stop()
+    openGiveUp.interval = (Math.max(1, Math.min(300, wait || 0)) + 12) * 1000
+    openGiveUp.restart()
+  }
+  function built(token, ws, first) {
+    if (!building || arriving.token !== token) return
+    arriving = { token: token, ws: ws, first: plain(first || "") }
+    refresh()
+    openShow.restart()
+  }
+  function unbuilt(token) {
+    if (!building || arriving.token !== token) return
+    openShow.stop(); openGiveUp.stop()
+    building = null
+    opened(token, 0, "", false)
+  }
+  function openSaved(slug, n, token) {
+    if (opening.running || building) return false
+    build(token, 15)
+    opening.token = token
+    opening.environment = { LIFTOFF_TOKEN: token }
     opening.command = [root.command, "open", "--no-focus", "--json"].concat(n > 0 ? ["--ws=" + Math.round(n)] : [], ["--", slug])
     opening.running = true
-    openLate.restart()
     return true
+  }
+  // `liftoff open`, run by someone or their agent, asks to be shown, in an event of
+  // Hyprland's own: { do: "open", "focus", "ready" or "cancel", token, ... }.
+  signal wanted(string what, string token, int ws, string name, real wait)
+  function hear(text) {
+    var d = null
+    try { d = JSON.parse(text) } catch (e) {}
+    if (!d || !d.do || typeof d.token !== "string") return
+    if (d.do === "ready") built(d.token, Math.round(d.ws) || 0, String(d.first || ""))
+    else {
+      if (d.do === "cancel" && d.error) note(String(d.error))
+      if (d.do === "cancel") unbuilt(d.token)
+      wanted(d.do, d.token, Math.round(d.ws) || 0, String(d.name || ""), Number(d.wait) || 0)
+    }
+  }
+  function answer(token, is) {
+    if (/^[\w-]+$/.test(token)) Hyprland.dispatch("hl.dsp.event('liftoff {\"re\": \"" + token + "\", \"is\": \"" + is + "\"}')")
   }
   Process {
     id: opening
-    property string slug: ""
-    property int ws: 0
-    property string first: ""
+    property string token: ""
     stdout: StdioCollector { id: openText }
     onExited: {
       var d = null
       try { d = JSON.parse(openText.text) } catch (e) {}
       root.complain(openText.text)
-      if (!root.building) return // what was there has been shown already
-      openLate.stop()
-      if (!d || !d.ok) { root.building = null; root.opened(slug, 0, "", false); return }
-      ws = d.workspace
+      // It has said so itself, as soon as there was something to show.
+      if (!root.building || root.arriving.token !== token || openShow.running) return
+      if (!d || !d.ok) { root.unbuilt(token); return }
       var w = (d.windows || []).filter(function(w) { return w.address })[0]
-      first = w ? root.plain(w.address) : ""
-      root.refresh()
-      openShow.restart()
+      root.built(token, d.workspace, w ? w.address : "")
     }
   }
-  // The command arranges what it has after four seconds, and waits on for the rest.
-  Timer {
-    id: openLate
-    interval: 5000
-    onTriggered: if (root.building && root.windows().some(function(t) { return !root.building[root.plain(t.address)] && root.workspaceOf(t) === opening.ws })) { root.refresh(); openShow.restart() }
-  }
+  Timer { id: openGiveUp; onTriggered: if (root.building) root.unbuilt(root.arriving.token) } // it was stopped halfway
   Timer {
     id: openShow // Hyprland has said by now where everything is
     interval: 90
-    onTriggered: { root.building = null; root.opened(opening.slug, opening.ws, opening.first, true); if (!root.watching) root.rested() }
+    onTriggered: {
+      var a = root.arriving
+      openGiveUp.stop()
+      root.building = null
+      root.opened(a.token, a.ws, a.first, true)
+      if (!root.watching) root.rested()
+    }
   }
   // The overview is gone by the time something turns out not to open.
   function complain(text) {
     var d = null
     try { d = JSON.parse(text) } catch (e) {}
     var why = !d ? "The liftoff command did not run." : d.error || (d.windows || []).filter(function(w) { return !w.address && w.note }).map(function(w) { return w.window + ": " + w.note }).join("\n")
-    if (why) Quickshell.execDetached(["notify-send", "-a", "Liftoff", "Liftoff", why])
+    if (why) note(why)
+  }
+  function note(why) {
+    Quickshell.execDetached(["notify-send", "-a", "Liftoff", "Liftoff", why])
   }
 
   Connections {
@@ -353,6 +388,7 @@ Item {
       }
       if (name === "closewindow") { root.gone[root.plain(event.data)] = true; settle.restart() }
       if (name === "configreloaded") { scrollSpeed.running = true; scrollWay.running = true }
+      if (name === "custom") { if (String(event.data).indexOf("liftoff ") === 0) root.hear(String(event.data).slice(8)); return }
       if (name === "liftoffswipe") {
         var p = String(event.data).split(",")
         root.swipe(p[0], Number(p[1]) || 0, Number(p[2]) || 0)

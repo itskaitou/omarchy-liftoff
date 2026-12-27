@@ -5,6 +5,7 @@
   "find.none": "nothing by that name",
   "find.open": "enter to open",
   "find.opening": "Opening %1…",
+  "find.going": "Going to %1",
   "saved.windows": "%1 windows",
   "saved.window": "1 window",
   "workspace": "Workspace %1",

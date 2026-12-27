@@ -16,6 +16,7 @@ Item {
   property bool pressed: false
   property bool lifted: false
   property bool live: false
+  property real veil: 1 // 0 until it may be seen; it is drawn all the same, or there would be no picture
   readonly property bool ready: view.item ? view.item.ready === true : false
 
   function renew() { if (view.item && view.item.renew) view.item.renew() }
@@ -27,7 +28,7 @@ Item {
   height: r ? r.nh : 0
   scale: r ? r.k : 1
   transformOrigin: Item.TopLeft
-  opacity: r ? r.o * fade : 0
+  opacity: r ? r.o * fade * Math.max(0.0015, veil) : 0
 
   property real fade: dimmed ? 0.14 : 1
   Behavior on fade { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }

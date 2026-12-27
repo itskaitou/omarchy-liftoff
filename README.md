@@ -43,7 +43,7 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | Two fingers sideways | go along a column at a time, with more workspaces than fit |
 | Double-click a title bar, or `F2` | name the workspace. Enter keeps it, Esc does not |
 | The bookmark on a title bar | save the workspace, to open it again another day |
-| Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and Enter opens it: the overview waits until it is all there, then lands on it. Esc meanwhile, and you stay where you are |
+| Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and Enter opens it: it takes its place among the others, its windows appear once they are all there, and you land on it. Esc meanwhile, and you stay where you are |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
@@ -61,6 +61,8 @@ liftoff save 3 --as "Trading"          # or `liftoff save`, for the one in front
 liftoff open trading                   # opens all of it, or goes there if it is open
 liftoff saved                          # what you have; `liftoff saved rm trading` forgets one
 ```
+
+`liftoff open` shows you where it goes: the overview comes up, the workspace appears in it, and you land on it. Esc or a click elsewhere, and it is finished without you. `--instant` leaves the overview out, `--no-focus` leaves you where you are. With something fullscreen in front, the overview stays out of the way.
 
 Each is a small file in `~/.config/omarchy/liftoff/workspaces/` that you, or your agent, can edit or write from nothing: `liftoff help save` has the format. A few things to know:
 

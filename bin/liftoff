@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -260,24 +261,26 @@ where that can be told, and otherwise on the last one in their folder; save says
   too: while it runs it keeps a file $XDG_RUNTIME_DIR/liftoff/resume/<its pid>, with
   {"cmd": ["my-tui", "--resume", "42"], "cwd": "/home/me/project"}, or only the list. Write it
   anew when the chat changes (to another file, then rename), and remove it at the end.""",
-    "open": """liftoff open <name> [--ws N] [--new] [--no-focus] [--wait SECONDS] [--dry-run]
+    "open": """liftoff open <name> [--ws N] [--new] [--no-focus | --instant] [--wait SECONDS] [--dry-run]
 
 Opens a saved workspace: starts its apps on a free workspace, puts each where it was, and
-names it. You stay where you are until it is all there, and then go to it. If it is open
-already, goes there at once. The pointer stays.
+names it. The overview comes up, the workspace takes its place in it, and once all of it is
+there you land on it. If it is open already, the overview shows where, and goes there. Esc or
+a click elsewhere meanwhile, and you stay out of it. The pointer stays.
 
   liftoff open trading
   liftoff open trading --ws 4
   liftoff open trading --dry-run        the commands it would run
 
   --new        one more, also if it is open; it is called "Trading 2"
-  --no-focus   you stay where you are
+  --no-focus   you stay where you are, and see nothing of it
+  --instant    without the overview: it is put together out of sight, and then you are there
   --wait       how long to give a window that is slow to come, 15 seconds unless you say
 
 Places need Liftoff's Hyprland plugin and the dwindle layout. Without them the windows come
 to the workspace all the same, where Hyprland puts them.
 
-JSON: action (opened or focused), workspace, arranged, windows[] with address and note""",
+JSON: action (opened or focused), workspace, in_front, arranged, windows[] with address and note""",
     "saved": """liftoff saved                    all of them, and which are open
 liftoff saved show <name>        what is in it, and its file
 liftoff saved rm <name>          forget it; open windows stay
@@ -1733,12 +1736,72 @@ PAINT = 0.3  # and what a window needs to draw itself at its new size
 OWN = ("foot", "alacritty", "st", "xterm")  # every window is a process of its own, which goes where it is told to
 
 
+class Overview:
+    """The overview, which takes the user along: up, to the workspace among the others, and down into it.
+    Both sides talk in custom events of Hyprland's, so nothing else has to run or be built for it. Without
+    an answer it is not there, or something fullscreen has the screen: then the command does it alone."""
+
+    def __init__(self, token=None):
+        self.token, self.link, self.rest = token or f"{os.getpid()}-{time.time_ns()}", None, b""
+
+    def tell(self, **what):
+        dispatch(f'hl.dsp.event({lua_text("liftoff " + json.dumps({**what, "token": self.token}))})')
+
+    def hear(self, wait, *words):
+        """The first of these words it says about this, or None."""
+        end = time.monotonic() + wait
+        while self.link:
+            while b"\n" in self.rest:
+                line, self.rest = self.rest.split(b"\n", 1)
+                if line.startswith(b"custom>>liftoff "):
+                    with contextlib.suppress(ValueError, AttributeError):
+                        said = json.loads(line[16:])
+                        if said.get("re") == self.token and said.get("is") in words:
+                            return said["is"]
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            self.link.settimeout(left)
+            try:
+                more = self.link.recv(65536)
+            except OSError:
+                break
+            if not more:
+                break
+            self.rest += more
+        return None
+
+    def lift(self, do, ws, name, wait=0):
+        """Whether it comes up for this."""
+        self.link = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.link.connect(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "hypr", session(), ".socket2.sock"))
+        except OSError:
+            self.link = None
+            return False
+        self.tell(do=do, ws=ws, name=name, wait=wait)
+        said = self.hear(0.4, "coming", "no")
+        if not said:
+            self.tell(do="cancel")  # should it have been about to
+        return said == "coming"
+
+    def ready(self, ws, first):
+        """It is all there. True if the user is on it now, False if they went elsewhere, None if nobody listens."""
+        self.tell(do="ready", ws=ws, first=first or "")
+        said = self.hear(0.6, "here", "stayed", "landed")
+        return None if not said else self.landed() if said == "here" else said == "landed"
+
+    def landed(self):
+        return self.hear(5, "landed", "stayed") == "landed"
+
+
 class Opening:
     """Windows on their way to a workspace, and to their places there. All of that happens out of
     sight. A workspace that is in front already is put together on another one, which then takes its number."""
 
     def __init__(self, desk, saved, ws, name, focus):
         self.desk, self.saved, self.ws, self.name, self.focus = desk, saved, ws, name, focus
+        self.guide, self.front = None, False  # who takes the user there, and whether they are there now
         self.windows = every(saved)
         self.before = set(desk.windows)
         self.key = f"{os.getpid()}-{int(time.time())}"
@@ -1860,6 +1923,19 @@ class Opening:
 
     def reveal(self):
         """All in one go, so there is nothing to see in between."""
+        self.settle(self.focus and not self.guide)
+        if not self.guide:
+            return
+        first = next((a for _, a in sorted(self.at.items()) if a in Desk().windows), None)
+        if not first:  # closed again already
+            self.guide.tell(do="cancel")
+            return
+        self.front = self.guide.ready(self.ws, first)
+        if self.front is None and self.focus:
+            self.settle(True)
+
+    def settle(self, go):
+        """Gives the workspace its number and name, and goes there."""
         with alone():
             now, lua = Desk(), ""
             self.shown = True
@@ -1872,18 +1948,19 @@ class Opening:
                 else:
                     lua = (renumber_lua(self.ws, self.spare(now)) if self.ws in now.exist else "") + renumber_lua(self.on, self.ws)
                     self.on = self.ws
-            if self.focus or seen:
+            if go or seen:
                 front = next((m["name"] for m in now.monitors if m["focused"]), None)
                 away = self.owner and self.owner != front
                 first_ = next((a for _, a in sorted(self.at.items()) if a in now.windows), None)
                 lua += f'hl.dispatch(hl.dsp.focus({{ monitor = "{self.owner}" }})) ' if away else ""
                 lua += f'hl.dispatch(hl.dsp.focus({{ workspace = "{self.ws}" }})) '
-                if self.focus and first_:
+                if go and first_:
                     lua += f'hl.dispatch(hl.dsp.focus({{ window = "address:{first_}" }})) '
-                elif away and not self.focus:
+                elif away and not go:
                     lua += f'hl.dispatch(hl.dsp.focus({{ monitor = "{front}" }})) '
             if lua:
                 dispatch(still(lua))
+            self.front = go
             now = Desk()
             have = read_names(now)
             if self.ws in now.exist and not have.get(self.ws):
@@ -2023,6 +2100,16 @@ def do_open(args, o):
         raise Oops("--wait takes seconds, up to 300.", 2) from None
     saved = load_saved(find_saved(" ".join(args)))
     windows, name = every(saved), saved["name"]
+    # The overview that asked for this knows already, and goes there itself.
+    asked = os.environ.pop("LIFTOFF_TOKEN", None)
+
+    def lifts(do, ws):
+        """The overview, if it comes up to take the user to that workspace."""
+        front = next((m["name"] for m in desk.monitors if m["focused"]), None)
+        if o["no-focus"] or o["instant"] or desk.owner(ws) not in (front, None):
+            return None
+        overview = Overview()
+        return overview if overview.lift(do, ws, name, wait) else None
 
     with alone("open"):  # the same one asked for twice is opened once
         with alone():
@@ -2030,10 +2117,16 @@ def do_open(args, o):
             names = read_names(desk)
             ws = None if o["new"] else live(names, name)
             if ws and any(c["workspace"]["id"] == ws for c in desk.windows.values()):
-                if not o["dry-run"] and not o["no-focus"]:
-                    dispatch(still(f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) '))
+                front = ws == desk.current
+                if not o["dry-run"] and not o["no-focus"] and not front:
+                    guide = lifts("focus", ws)
+                    if guide:
+                        front = guide.landed()
+                    else:
+                        dispatch(still(f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) '))
+                        front = True
                 if o["json"]:
-                    show({"ok": True, "action": "focused", "dry_run": o["dry-run"], "name": name, "slug": saved["slug"], "workspace": ws})
+                    show({"ok": True, "action": "focused", "dry_run": o["dry-run"], "name": name, "slug": saved["slug"], "workspace": ws, "in_front": front})
                 else:
                     print(f"{name} is open already, on workspace {ws}.")
                 return
@@ -2048,9 +2141,15 @@ def do_open(args, o):
                 else:
                     print(f"Would open {name} on workspace {ws}:", *(f"  {say_window(w)}" + (f"\n      {shlex.join(run)}" if run else "") + (f"\n      {note}" if note else "") for w, run, _, note in plans), sep="\n")
                 return
-        opening = Opening(desk, saved, ws, name, not o["no-focus"])
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # and still tidy up
-        opening.run(wait)
+        opening = Opening(desk, saved, ws, name, not o["no-focus"])
+        try:
+            opening.guide = Overview(asked) if asked else lifts("open", ws)
+            opening.run(wait)
+        finally:
+            if opening.guide and not opening.shown:
+                why = "; ".join(f"{say_window(windows[i])}: {t}" for i, t in sorted(opening.trouble.items()))
+                opening.guide.tell(do="cancel", error=short(why, 300) if why and not asked else "")
 
         now = Desk()
         ws, placed = opening.ws, opening.placed
@@ -2058,7 +2157,7 @@ def do_open(args, o):
 
     missing = [i for i in range(len(windows)) if i not in opening.at]
     if o["json"]:
-        show({"ok": bool(mine), "action": "opened", "dry_run": False, "name": name, "slug": saved["slug"], "workspace": ws, "arranged": placed,
+        show({"ok": bool(mine), "action": "opened", "dry_run": False, "name": name, "slug": saved["slug"], "workspace": ws, "arranged": placed, "in_front": opening.front is True,
               "windows": [{"window": say_window(w), "address": opening.at.get(i), "note": opening.trouble.get(i)} for i, w in enumerate(windows)]})
     else:
         print(f"Opened {name} on workspace {ws}: {len(mine)} of {len(windows)} windows." if missing else f"Opened {name} on workspace {ws}.")
@@ -2220,7 +2319,7 @@ COMMANDS = {"help": do_help, "state": do_state, "name": do_name, "move": do_move
 # Which options each takes; True for one with a value.
 OPTIONS = {"name": {"clear": 0, "current": 0, "batch": 0, "stdin": 0, "dry-run": 0}, "move": {"beside": 1, "side": 1, "dry-run": 0}, "swap": {"dry-run": 0},
            "compact": {"monitor": 1, "dry-run": 0}, "apply": {"dry-run": 0}, "undo": {"dry-run": 0}, "tidy": {"template": 1},
-           "save": {"as": 1, "force": 0, "dry-run": 0}, "open": {"ws": 1, "new": 0, "no-focus": 0, "wait": 1, "dry-run": 0}}
+           "save": {"as": 1, "force": 0, "dry-run": 0}, "open": {"ws": 1, "new": 0, "no-focus": 0, "instant": 0, "wait": 1, "dry-run": 0}}
 
 
 def few(args, most, name, least=0):
