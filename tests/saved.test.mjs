@@ -135,6 +135,13 @@ test("open: out of sight, and then all of it at once", () => {
   assert.ok(e.now().log.filter(l => l.includes("exec_cmd")).every(l => l.includes('"1 silent"'))); assert.equal(goes(e).length, 1); assert.match(goes(e)[0], /workspace = "4", id = 2 [\s\S]*workspace = "1", id = 4 [\s\S]*focus/)
   const n = desk({ monitors: [{ name: "eDP-1", active: 4, focused: true }] }); n.put("none", { layout: { exec: ["no-such-app"] } }); n.run(["open", "none", "--ws", "6"]); assert.equal(n.now().monitors[0].active, 4, "nothing came: you stay"); assert.deepEqual(n.names(), {})
 })
+test("open: what it opens draws unseen for a while, and only that", () => {
+  const d = desk({ windows: [{ id: "0xa1", ws: 1, cls: "foot", title: "busy" }] }); d.put("trading", TRIO); d.json(["open", "trading", "--background"])
+  const log = d.now().log, wakes = log.filter(l => l.includes("liftoff_awake")), ours = d.on(2).map(w => w.id).sort()
+  assert.ok(log.filter(l => l.includes("render_unfocused")).every(l => l.includes('match = { tag = "liftoff-awake" }, render_unfocused = true')), "by window, not by class: others of the same app are left alone")
+  const last = wakes.at(-1); assert.deepEqual([...last.matchAll(/all\["(0x\w+)"\] = \d+/g)].map(m => m[1]).sort(), ours, "all of them, once they are in their places"); assert.ok(!last.includes('"0xa1"'))
+  assert.ok(last.includes('name = "liftoff-awake", enabled = false'), "Hyprland ends it, whether or not the command is still there")
+})
 // The overview, as far as the command can tell: it answers in events on Hyprland's socket. says: what to "open", "focus" and "ready".
 async function overview(d, says) {
   mkdirSync(d.at("run/hypr/one"), { recursive: true })

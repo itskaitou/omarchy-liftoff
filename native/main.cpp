@@ -17,6 +17,7 @@ extern "C" {
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
+#include <hyprland/src/desktop/state/GlobalWindowController.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprland/src/keybinds/Manager.hpp>
@@ -208,6 +209,14 @@ static int luaNoFocus(lua_State* L) {
     return 0;
 }
 
+// hl.plugin.liftoff.rest(): every window out of sight is told that it is, as when a
+// workspace comes to the front. One that was woken to draw there stops with that.
+static int luaRest(lua_State* L) {
+    if (const auto& windows = Desktop::globalWindowController())
+        windows->updateSuspendedStates();
+    return 0;
+}
+
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
     return HYPRLAND_API_VERSION;
 }
@@ -223,7 +232,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         throw std::runtime_error("[liftoff] built for a different Hyprland, rebuild it");
 
     if (!HyprlandAPI::addLuaFunction(handle, "liftoff", "bind", luaBind) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "set_open", luaSetOpen) ||
-        !HyprlandAPI::addLuaFunction(handle, "liftoff", "no_focus", luaNoFocus) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "place", luaPlace))
+        !HyprlandAPI::addLuaFunction(handle, "liftoff", "no_focus", luaNoFocus) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "place", luaPlace) ||
+        !HyprlandAPI::addLuaFunction(handle, "liftoff", "rest", luaRest))
         throw std::runtime_error("[liftoff] could not register its Lua functions");
 
     auto& swipe = Event::bus()->m_events.gesture.swipe;

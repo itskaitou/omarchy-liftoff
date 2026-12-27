@@ -1832,6 +1832,7 @@ def bounds(rects):
 
 PATIENCE = 4  # seconds: what is there by then is shown, if nothing else came just now
 PAINT = 0.3  # and what a window needs to draw itself at its new size
+AWAKE = 10  # and how long it goes on drawing unseen after that: a picture or a long list takes a while to load
 OWN = ("foot", "alacritty", "st", "xterm")  # every window is a process of its own, which goes where it is told to
 
 
@@ -1892,6 +1893,31 @@ class Overview:
 
     def landed(self):
         return self.hear(5, "landed", "stayed") == "landed"
+
+
+def wake(windows):
+    """Has these draw for a while though nobody sees them, or the overview would show them half loaded until
+    someone goes there. That takes two things. Hyprland sends a window out of sight no frames, unless there is
+    a rule. And whenever any workspace comes to the front it tells all those out of sight that they are
+    suspended, rule or no rule, on which most stop drawing where they are. Resizing one, even by nothing,
+    takes that back. Hyprland does this by itself from here on, and ends it by itself: this command need not live.
+    Asked again for the same window, its time starts anew."""
+    if not windows:
+        return
+    def tag(sign, a):
+        return f'pcall(hl.dispatch, hl.dsp.window.tag({{ tag = "{sign}liftoff-awake", window = "address:" .. {a} }})) '
+    dispatch('function() local all = liftoff_awake if not all then all = {} liftoff_awake = all '
+             'hl.window_rule({ name = "liftoff-awake", enabled = true, match = { tag = "liftoff-awake" }, render_unfocused = true }) '
+             'local function look() for a, left in pairs(all) do local w = hl.get_window("address:" .. a) '
+             'if w and left > 0 then all[a] = left - 1 '
+             'if w.workspace and not w.workspace.visible then pcall(hl.dispatch, hl.dsp.window.resize({ x = 0, y = 0, relative = true, window = "address:" .. a })) end '
+             'else all[a] = nil if w then ' + tag("-", "a") + 'end end end '
+             'if next(all) then hl.timer(look, { timeout = 200, type = "oneshot" }) return end '
+             'liftoff_awake = nil hl.window_rule({ name = "liftoff-awake", enabled = false }) '
+             # Those still out of sight are told so again. Without the plugin that is when a workspace next comes to the front.
+             'local p = hl.plugin and hl.plugin.liftoff if p and p.rest then p.rest() end end '
+             'hl.timer(look, { timeout = 200, type = "oneshot" }) end '
+             + "".join(f'all["{a}"] = {AWAKE * 5} ' + tag("+", f'"{a}"') for a in windows) + "end")
 
 
 class Opening:
@@ -1961,6 +1987,7 @@ class Opening:
                 waiting.remove(i)
                 if self.desk.windows[a]["workspace"]["id"] != self.on:
                     dispatch(still(move_lua(a, self.on)))
+                wake([a])
                 if len(self.at) == 1:
                     self.home()
                 last, settled = time.monotonic(), False
@@ -1985,6 +2012,7 @@ class Opening:
             self.group()
             self.home()
         self.placed = self.arrange()
+        wake([a for a in self.at.values() if a in self.desk.windows])
         if not self.shown:
             until = time.monotonic() + PAINT
             while time.monotonic() < until:
@@ -2166,10 +2194,10 @@ def together(openings, wait, seen=lambda: None):
 
     def rule(on):
         """A program that runs already opens its window itself, wherever the user is. While we wait for one,
-        windows of its class go to the workspace, do not come forward, and are drawn though nobody sees them."""
+        windows of its class go to the workspace, and do not come forward."""
         lua = ""
         for i, (c, ws) in enumerate(rules.items()):
-            for name, does in (("open", f'workspace = "{ws} silent", no_initial_focus = true'), ("calm", "focus_on_activate = false, render_unfocused = true")):
+            for name, does in (("open", f'workspace = "{ws} silent", no_initial_focus = true'), ("calm", "focus_on_activate = false")):
                 lua += f'hl.window_rule({{ name = "liftoff-{name}-{i}", ' + (f'enabled = true, match = {{ class = {lua_text(c)} }}, {does}' if on else "enabled = false") + " }) "
         return lua
     try:
