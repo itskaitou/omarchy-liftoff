@@ -44,7 +44,7 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | Double-click a title bar, or `F2` | name the workspace. Enter keeps it, Esc does not |
 | The bookmark on a title bar | save the workspace, to open it again another day |
 | Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and so do your sessions. Enter opens it: it takes its place among the others, its windows appear once they are all there, and you land on it. Esc meanwhile, and you stay where you are |
-| **Saved**, bottom right | what you have saved: your last session, your sessions, and single workspaces. Click one to open it |
+| **Saved**, bottom right | what you have saved: your last session, your sessions, and single workspaces. Point at one to see what is in it, click it to open it |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
@@ -169,7 +169,7 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 
 ## Good to know
 
-- Pictures of your windows stay in memory and are never saved or sent anywhere.
+- Pictures of your windows stay in memory and are never saved or sent anywhere. What *Saved* shows of a workspace is drawn from its file: the layout, icons and titles.
 - Workspace names, and the last 20 you typed, are in `~/.local/state/omarchy/liftoff-workspaces.json`. They last until you log out, like the windows.
 - Your last session, with the apps, folders and window titles in it, is in `~/.local/state/omarchy/liftoff-last-session.json`, for you alone to read. With *On login* on Off it is not kept.
 - A click on a title bar goes to that workspace after a short moment, in case it is half of a double click. A click below it goes at once.

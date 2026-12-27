@@ -59,3 +59,12 @@ test("session open: one of them cannot, the others come", () => {
   const r = d.json(["session", "open", "mix"]); assert.deepEqual([r.ok, spots(r)], [true, [["Gone", 1, "failed"], ["Here", 2, "opened"]]]); assert.match(r.workspaces[0].windows[0].note, /not installed/); assert.equal(d.now().monitors[0].active, 2, "to what there is")
   d.put("none", { workspaces: [{ id: 5, layout: { exec: ["no-such-app"] } }] }); assert.equal(d.run(["session", "open", "none"]).code, 1)
 })
+
+test("sessions --json: what each of its workspaces looks like", () => {
+  const d = desk({ windows: [W("0xa1", 1), W("0xa2", 1), W("0xb1", 3, "omacalc")], monitors: [{ name: "eDP-1", active: 3, focused: true }] }, { 1: "Code" })
+  d.ok(["session", "save", "Work"]); d.ok(["session", "autosave"])
+  const [s] = d.json(["sessions"]).sessions; assert.equal(s.workspaces, 2, "still how many")
+  assert.deepEqual(s.spaces.map(w => [w.id, w.slot, w.name]), [[1, 1, "Code"], [3, 3, null]]); const { split, ratio, a, b } = s.spaces[0].layout
+  assert.deepEqual([split, ratio > 0.4 && ratio < 0.6], ["h", true]); for (const w of [a, b, s.spaces[1].layout]) assert.deepEqual(Object.keys(w), ["class", "title", "hint"])
+  assert.deepEqual(s.spaces.map(w => w.floating), [[], []]); d.login("two"); assert.deepEqual(d.json(["sessions"]).last_session.spaces, s.spaces, "of the last session too")
+})

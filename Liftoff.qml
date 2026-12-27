@@ -2602,9 +2602,12 @@ Item {
           sessions: root.sessions
           workspaces: root.saved
           names: root.called
+          iconFor: root.iconFor
+          wallpaper: panel.wallpaper
+          decode: panel.decode
           empty: root.desktop ? root.snap !== null && root.wins.length === 0 && root.desktop.bare() : true
           x: panel.area.x + panel.area.w - width - 26
-          y: savedButton.y - height - 10 + (root.savedOpen ? 0 : 6)
+          y: savedButton.y - height - 10 - lift + (root.savedOpen ? 0 : 6)
           opacity: root.savedOpen ? 1 : 0
           visible: opacity > 0
           Behavior on opacity { NumberAnimation { duration: Style.duration(root.savedOpen ? 110 : 80); easing.type: Easing.OutCubic } }

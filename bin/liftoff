@@ -296,7 +296,10 @@ JSON: action (opened or focused), workspace, in_front, arranged, windows[] with 
 liftoff saved show <name>        what is in it, and its file
 liftoff saved rm <name>          forget it; open windows stay
 
-  liftoff saved --json | jq -r '.saved[].slug'""",
+  liftoff saved --json | jq -r '.saved[].slug'
+
+JSON: saved[] with name, slug, windows, apps[], open, path, and what it looks like: layout and
+floating as in the file, but of each window only class, title, hint (its folder or site) and tabs[]""",
     "session": """liftoff session save "<name>" [--force] [--dry-run]
 liftoff session open <name> [--replace] [--background | --instant] [--wait SECONDS] [--dry-run]
 liftoff session restore                 the same, for what was open before the last logout
@@ -341,7 +344,8 @@ Sessions are in """ + SESSIONS.replace(HOME, "~") + """/<slug>.json:
 
 JSON of open and restore: action (opened or focused), workspace, in_front, stayed_open[],
 workspaces[] with workspace, action (opened, none, failed or skipped), windows[]
-JSON of sessions: last_session or null, sessions[] with name, slug, workspaces, windows, age""",
+JSON of sessions: last_session or null, sessions[] with name, slug, workspaces, windows, age, and
+spaces[] with id, slot, name, layout and floating, as `liftoff saved` has them""",
     "tidy": """liftoff tidy context [--template NAME] [--json]   the desktop, your rules and the plan format
 liftoff tidy templates                            ways to arrange things, yours and three to start with
 liftoff tidy rules [NAME]                         your rules, or a template
@@ -1536,6 +1540,27 @@ def say_window(w):
     return os.path.basename((shlex.split(run) if isinstance(run, str) else run)[0]) if run else (w.get("class") or "?") + " (no command)"
 
 
+def glance(w):
+    """What a picture of a saved window needs: whose it is, its title, and where. Never how it is started."""
+    url, run = urllib.parse.urlsplit(clean_url(w.get("url") or "") or ""), w.get("cmd") if w["kind"] == "terminal" else w.get("exec")
+    run = shlex.split(run) if isinstance(run, str) else run
+    program = os.path.basename(run[0]) if run else ""
+    site, title, folder = url.netloc.removeprefix("www.") or os.path.basename(url.path), short(w.get("title") or "", 80), w.get("cwd") or ""
+    other = {"terminal": "utilities-terminal", "app": ""}.get(w["kind"], "web-browser")  # these are icons as well
+    title = title if title and not secret(title) else site or program or w.get("app") or w.get("class") or w["kind"]
+    # Of an app it is only where that was started from.
+    hint = site if w["kind"] in ("webapp", "browser") else tilde(folder) if w["kind"] == "terminal" and not LOOKS_SECRET.search(folder) else ""
+    out = {"class": w.get("class") or w.get("app") or program or other, "title": title, "hint": "" if hint in title else hint}
+    return {**out, "tabs": [glance(t) for t in w["tabs"]]} if w.get("tabs") else out
+
+
+def picture(saved):
+    """A saved workspace as it is drawn: the splits, and what is in them."""
+    def node(n):
+        return {**n, "a": node(n["a"]), "b": node(n["b"])} if "split" in n else glance(n)
+    return {"layout": node(saved["layout"]) if saved["layout"] else None, "floating": [{**glance(w), **{k: w[k] for k in "xywh" if k in w}} for w in saved["floating"]]}
+
+
 def check_saved(d, stem, inside=""):
     """What a file says, made whole, or what is wrong with it: these are written by hand too.
     inside: where in the file this workspace is, in one with several."""
@@ -1557,6 +1582,11 @@ def check_saved(d, stem, inside=""):
             v = w.get(k)
             if v is not None and not (isinstance(v, str) and k != "args") and not (isinstance(v, list) and all(isinstance(a, str) for a in v)):
                 bad(f"{where}.{k}", "should be a list of text")
+            if isinstance(v, str):
+                try:
+                    shlex.split(v)
+                except ValueError:
+                    bad(f"{where}.{k}", "has a quote that is not closed")
         if w.get("url") and not re.match(r"(https?|file)://|about:", w["url"], re.I):
             bad(where + ".url", "should start with https://")
         if w.get("tabs") is not None:
@@ -1624,7 +1654,7 @@ def saved_list(names):
     for s in saved_stems():
         try:
             d = load_saved(s)
-            out.append({"name": d["name"], "slug": s, "windows": len(every(d)), "apps": [say_window(w) for w in every(d)], "open": live(names, d["name"]), "path": saved_path(s)})
+            out.append({"name": d["name"], "slug": s, "windows": len(every(d)), "apps": [say_window(w) for w in every(d)], "open": live(names, d["name"]), "path": saved_path(s), **picture(d)})
         except Oops as e:
             out.append({"name": s, "slug": s, "windows": 0, "apps": [], "open": None, "path": saved_path(s), "error": str(e)})
     return out
@@ -2391,7 +2421,8 @@ def many(n, what):
 
 
 def summary(s):
-    return {"workspaces": len(s["workspaces"]), "windows": sum(len(every(w)) for w in s["workspaces"]), "names": [w["name"] for w in s["workspaces"]], "saved_at": s.get("saved_at"), "age": old(s.get("saved_at"))}
+    return {"workspaces": len(s["workspaces"]), "windows": sum(len(every(w)) for w in s["workspaces"]), "names": [w["name"] for w in s["workspaces"]], "saved_at": s.get("saved_at"), "age": old(s.get("saved_at")),
+            "spaces": [{"id": w["id"], "slot": w["slot"], "name": w["name"], **picture(w)} for w in s["workspaces"]]}
 
 
 def session_list():

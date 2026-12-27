@@ -405,7 +405,7 @@ Item {
 
   // Saved workspaces are the command's to read and write. It runs only when asked.
   readonly property string command: decodeURIComponent(String(Qt.resolvedUrl("bin/liftoff")).replace(/^file:\/\//, ""))
-  property var saved: []       // { name, slug, windows, apps }
+  property var saved: []       // { name, slug, windows, apps, layout, floating }
   signal kept(int ws, bool fine) // a workspace was saved, or could not be
   function loadSaved() { if (!listing.running) listing.running = true }
   Process {
@@ -414,7 +414,7 @@ Item {
     stdout: StdioCollector { onStreamFinished: { try { root.saved = JSON.parse(text).saved.filter(function(s) { return !s.error }) } catch (e) {} } }
   }
   // Sessions, of several workspaces, and what was open before the last login.
-  property var sessions: []    // { name, slug, workspaces, windows, age }
+  property var sessions: []    // { name, slug, workspaces, windows, age, spaces }
   property var last: null      // the same without a name, and whether it is dealt with: restored; fresh: nothing was open since
   signal sessionKept(string name, bool fine)
   signal sessionOver(bool fine) // one that was to be opened has been, or could not be

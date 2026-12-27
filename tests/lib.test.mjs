@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops")
+const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed")
 const N = load("Names.js", "clean,parse,write,set,room,remember,renumber,swap,stale,same,LONGEST,RECENT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
@@ -170,4 +170,19 @@ test("a name goes with the last window", () => {
   assert.deepEqual(N.stale(names, { 1: true, 2: true, 3: true }, { 1: true, 2: true, 3: true }, {}), [])
   assert.deepEqual(N.stale(names, { 1: true }, { 1: true, 2: true }, { 2: true }), [2, 3], "cleared though you are on it, and gone")
   assert.deepEqual(N.stale(names, { 1: true, 3: true }, { 1: true, 2: true, 3: true }, { 1: true }), [], "named while empty")
+})
+
+test("a saved workspace, small: where its windows are, and what they are called", () => {
+  const w = (title, more = {}) => ({ class: "foot", title, hint: "~", ...more }), box = r => [r.x, r.y, r.w, r.h]
+  const two = L.tiles({ layout: { split: "h", ratio: 0.5, a: w("a"), b: w("b") }, floating: [] }, 336, 210, 4)
+  assert.deepEqual(two.map(box), [[4, 4, 162, 202], [170, 4, 162, 202]])
+  const s = { layout: { split: "h", ratio: 0.6, a: w("app · one"), b: { split: "v", ratio: 0.25, a: w("app · two", { tabs: [w("behind")] }), b: w("c") } }, floating: [w("over", { x: 0.9, y: 0.5, w: 0.3, h: 0.4 }), w("anywhere")] }
+  const t = L.tiles(s, 336, 210, 4)
+  assert.deepEqual(t.map(r => [r.leaf.title, r.floating]), [["app · one", false], ["app · two", false], ["c", false], ["over", true], ["anywhere", true]])
+  for (const r of t) assert.ok(r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= 336 && r.y + r.h <= 210 && box(r).every(Number.isInteger), JSON.stringify(r))
+  assert.ok(Math.abs((t[0].x + t[0].w + 2 - 4) / 328 - 0.6) < 0.01 && Math.abs((t[1].y + t[1].h + 2 - 4) / 202 - 0.25) < 0.01, "in the same proportions")
+  assert.deepEqual(L.listed(s).map(x => [x.name, x.more]), [["one", 0], ["two", 1], ["behind", 0], ["c", 0], ["over", 0], ["anywhere", 0]])
+  assert.deepEqual([L.tiles({ layout: null }, 100, 60, 4), L.listed({})], [[], []])
+  let deep = w("x"); for (let i = 0; i < 12; i++) deep = { split: "h", ratio: 0.5, a: w("y"), b: deep }
+  for (const r of L.tiles({ layout: deep }, 100, 60, 3)) assert.ok(r.w >= 1 && r.h >= 1)
 })

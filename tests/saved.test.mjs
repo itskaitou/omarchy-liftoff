@@ -214,3 +214,20 @@ test("saved: list, show, rm", () => {
   assert.match(d.ok(["saved", "rm", "Trading"]), /Forgot Trading/); d.ok(["rm-saved", "trade notes"]); assert.deepEqual(readdirSync(d.saved), []); assert.equal(d.on(1).length, 3)
   assert.equal(spawnSync(cli, ["saved"], { env: { ...d.env, FAKE_DESK: "/nowhere" }, encoding: "utf8" }).status, 0, "without Hyprland too")
 })
+
+test("saved --json: what each looks like, and nothing of how it is started", () => {
+  const key = "ghp_" + "a1B2".repeat(9), d = desk()
+  d.put("trading", { name: "Trading", layout: { split: "h", ratio: 0.6, a: T("~/api", { class: "foot", title: "nvim notes.md", cmd: ["nvim", "notes.md", "--token", key], tabs: [T("~/web", { cmd: ["lazygit"] })] }),
+    b: { split: "v", b: { url: `https://me:pw@www.example.com/a?token=${key}&b=1`, class: "brave-example", title: "Charts" }, a: { exec: ["omacalc", "--api-key=" + key], title: "password: hunter2" } } },
+    floating: [{ kind: "browser", app: "brave", x: 0.7, y: 0.6, w: 0.2, h: 0.3, args: ["--user-data-dir=/p"] }, { url: "https://example.org/x?key=" + key, cwd: d.at("api") }] })
+  const s = d.json(["saved"]).saved[0], { layout, floating } = s
+  assert.deepEqual(layout, { split: "h", ratio: 0.6, a: { class: "foot", title: "nvim notes.md", hint: "~/api", tabs: [{ class: "foot", title: "lazygit", hint: "~/web" }] },
+    b: { split: "v", ratio: 0.5, a: { class: "omacalc", title: "omacalc", hint: "" }, b: { class: "brave-example", title: "Charts", hint: "example.com" } } })
+  assert.deepEqual(floating, [{ class: "brave", title: "brave", hint: "", x: 0.7, y: 0.6, w: 0.2, h: 0.3 }, { class: "web-browser", title: "example.org", hint: "" }])
+  const told = JSON.stringify([layout, floating]); for (const no of [key, "hunter2", "me:pw", "--token", "user-data-dir", "exec", "cmd"]) assert.ok(!told.includes(no), no)
+  // Whatever a file by hand leaves out, there is still something to say.
+  d.put("odd", { layout: { split: "h", a: { cwd: "~" }, b: { class: "Thing", kind: "app" } } }); d.put("torn", { layout: { exec: "sh 'x" } })
+  const all = d.json(["saved"]).saved, odd = all.find(q => q.slug === "odd"); assert.deepEqual([odd.layout.a.class, odd.layout.a.hint, odd.layout.b.title], ["utilities-terminal", "~", "Thing"])
+  assert.match(all.find(q => q.slug === "torn").error, /exec has a quote that is not closed/); assert.equal(all.length, 3)
+  assert.equal(d.json(["tidy", "context"]).saved_workspaces[0].layout, undefined, "an agent has no use for it")
+})

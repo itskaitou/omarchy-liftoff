@@ -8,6 +8,8 @@
   "find.going": "Going to %1",
   "saved.windows": "%1 windows",
   "saved.window": "1 window",
+  "saved.tabs": "%1 tabs",
+  "saved.more": "and %1 more",
   "workspace": "Workspace %1",
   "stays": "%1 asked to stay open",
   "stays.many": "%1 windows asked to stay open",
