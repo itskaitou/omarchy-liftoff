@@ -25,6 +25,7 @@ extern "C" {
 #include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
@@ -39,10 +40,13 @@ static CSwipe              g_swipe;
 static uint32_t            g_boundFingers = 0; // 0 while no gesture of ours is registered
 static void mendCaptures();
 
-static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey, g_onButton, g_onClose;
+static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey, g_onButton, g_onClose, g_onFocus;
 static CBox                g_area;          // where the overview is, set while it is open
 static uint32_t            g_heldButtons = 0; // Super + button presses we kept, as bits
 static std::optional<uint32_t> g_heldKey; // a key press we kept, so its release is ours too
+static PHLWINDOWREF        g_landing;     // the window the user is on the way to, until then
+static uint64_t            g_landingUntil = 0;
+static UP<SEventLoopDoLaterLock> g_refocus;
 
 static uint64_t now() {
     using namespace std::chrono;
@@ -156,6 +160,8 @@ static int luaBind(lua_State* L) {
 static int luaSetOpen(lua_State* L) {
     g_area = CBox{luaL_optnumber(L, 2, 0), luaL_optnumber(L, 3, 0), luaL_optnumber(L, 4, 0), luaL_optnumber(L, 5, 0)};
     g_swipe.setOpen(lua_toboolean(L, 1), now());
+    if (lua_toboolean(L, 1))
+        g_landing.reset();
     mendCaptures();
     // Says that place() is there, and whether a split may go either way whatever
     // the shape of the tile. Without preserve_split Hyprland picks that itself.
@@ -255,6 +261,29 @@ static int luaNoFocus(lua_State* L) {
     return 0;
 }
 
+// hl.plugin.liftoff.land(window, ms): the user goes there, and may be typing already. As the overview lets go of the
+// keyboard, Hyprland gives it to what is under the pointer or was used last on that workspace. Then it goes on to
+// this window before the next key does. What the user clicks or goes to by a key stays as it is.
+static int luaLand(lua_State* L) {
+    g_landing      = windowAt(luaL_checkstring(L, 1));
+    g_landingUntil = now() + luaL_optinteger(L, 2, 700);
+    return 0;
+}
+
+static void focused(PHLWINDOW window, Desktop::eFocusReason why) {
+    using namespace Desktop;
+    // What is under the pointer counts as clicked here, also when nobody did. A real one ends the landing.
+    if (g_landing.expired() || g_landing == window || now() > g_landingUntil ||
+        (why != FOCUS_REASON_FFM && why != FOCUS_REASON_CLICK && why != FOCUS_REASON_WORKSPACE_CHANGE && why != FOCUS_REASON_DESKTOP_STATE_CHANGE && why != FOCUS_REASON_UNKNOWN))
+        return;
+    // Not in the middle of it: once Hyprland is done with this, and before it looks for input again.
+    g_refocus = g_pEventLoopManager->doLaterLock([] {
+        const auto w = g_landing.lock();
+        if (w && View::validMapped(w) && w->m_workspace && w->m_workspace->visible() && focusState()->window() != w)
+            focusState()->fullWindowFocus(w, FOCUS_REASON_DISPATCH_FOCUSWINDOW);
+    });
+}
+
 // hl.plugin.liftoff.rest(): every window out of sight is told that it is, as when a
 // workspace comes to the front. One that was woken to draw there stops with that.
 static int luaRest(lua_State* L) {
@@ -279,12 +308,13 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     if (!HyprlandAPI::addLuaFunction(handle, "liftoff", "bind", luaBind) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "set_open", luaSetOpen) ||
         !HyprlandAPI::addLuaFunction(handle, "liftoff", "no_focus", luaNoFocus) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "place", luaPlace) ||
-        !HyprlandAPI::addLuaFunction(handle, "liftoff", "rest", luaRest))
+        !HyprlandAPI::addLuaFunction(handle, "liftoff", "land", luaLand) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "rest", luaRest))
         throw std::runtime_error("[liftoff] could not register its Lua functions");
 
     // Also of a shell that came later: before the first window goes that it could ask for.
     mendCaptures();
     g_onClose = Event::bus()->m_events.window.close.listen([](PHLWINDOW) { mendCaptures(); });
+    g_onFocus = Event::bus()->m_events.window.active.listen(focused);
 
     auto& swipe = Event::bus()->m_events.gesture.swipe;
 
@@ -332,6 +362,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     // the overview. Over the overview it drags what you see; the pointer itself
     // the shell can follow, only the button never gets that far.
     g_onButton = Event::bus()->m_events.input.mouse.button.listen([](const IPointer::SButtonEvent& e, Event::SCallbackInfo& info) {
+        if (e.state == WL_POINTER_BUTTON_STATE_PRESSED)
+            g_landing.reset(); // somewhere else after all
         constexpr uint32_t LEFT = 0x110, RIGHT = 0x111; // BTN_LEFT, BTN_RIGHT
         if (e.button != LEFT && e.button != RIGHT)
             return;
@@ -361,6 +393,9 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_onKey.reset();
     g_onButton.reset();
     g_onClose.reset();
+    g_onFocus.reset();
+    g_refocus.reset();
+    g_landing.reset();
     for (const auto& m : g_mended) {
         if (const auto manager = m.manager.lock())
             manager->requests.captureToplevelWithWlrToplevelHandle = m.theirs;

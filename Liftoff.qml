@@ -428,7 +428,7 @@ Item {
   property var arranging: null
   readonly property bool holding: arranging !== null && arranging.hold
   property var flying: ({})    // windows on their way to another workspace
-  property var coming: ({})    // windows new here, from another monitor, of which there is no picture yet
+  property var coming: ({})    // windows new here, of which there is no picture yet
   property var ghosts: ({})    // workspaces that are no more, on their way out: number -> where to
   readonly property var ghostly: Object.keys(ghosts).map(Number).filter(function(n) { return ids.indexOf(n) === -1 })
   readonly property int glidePace: 13
@@ -629,7 +629,7 @@ Item {
       summoned = null
       sent = {}
       leave()
-      if (s.arranged && s.first) desktop.focusWindow(s.first)
+      if (s.arranged && s.first) { desktop.land(s.first, 900); desktop.focusWindow(s.first) }
       else desktop.focusWorkspace(s.ws)
       // As the overview lets go of the keyboard, Hyprland gives it to a window on this monitor again.
       if (s.arranged && s.first) chosen = { id: s.first, until: Date.now() + 900, tries: 0 }
@@ -1195,7 +1195,10 @@ Item {
     var c = chosen
     Qt.callLater(function() { if (chosen === c) { if (c.id) desktop.focusWindow(c.id); else desktop.dropFocus() } })
   }
-  function landOn(id, ws) { chosen = id || !on(ws).length ? { id: id, until: Date.now() + 700, tries: 0 } : null }
+  function landOn(id, ws) {
+    chosen = id || !on(ws).length ? { id: id, until: Date.now() + 700, tries: 0 } : null
+    if (id) desktop.land(id, 700)
+  }
   function goAgain() {
     if (!going || target !== 0 || swiping || going.tries++ >= 4) return
     send(going)
@@ -1266,6 +1269,7 @@ Item {
     if (!shown || revealed) return
     if (thumbs.count >= on(cur).length && !unseen(on(cur)).length && backdrop.status !== Image.Loading) revealed = true
   }
+  function came(id) { if (coming[id]) { var c = Object.assign({}, coming); delete c[id]; coming = c } }
   // Those of these windows of which there is no picture, or not even an old one.
   function unseen(l, ever) {
     var ids = []
@@ -2161,8 +2165,12 @@ Item {
             z: lifted ? 800 : flies ? 331 + (w && w.floating ? 4 : 0) + (w ? Math.max(0, 4 - w.order) : 0) : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
             onReadyChanged: {
               root.maybeReveal()
-              if (ready && root.coming[modelData]) { var c = Object.assign({}, root.coming); delete c[modelData]; root.coming = c }
+              if (ready) root.came(modelData)
             }
+            // One that opens while all is up.
+            Component.onCompleted: { var n = root.win(modelData); if (root.revealed && !ready && n && !root.kin(n.ws)) { var c = Object.assign({}, root.coming); c[modelData] = true; root.coming = c } }
+            // Should there never be one, it is there without.
+            Timer { interval: 1200; running: root.coming[modelData] === true; onTriggered: root.came(modelData) }
           }
         }
 

@@ -241,6 +241,11 @@ Item {
     // Focus last: raising a window focuses whatever is under the pointer.
     still(["hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"])
   }
+  // It is where the user goes: for so long it does not lose the keyboard to what is under the pointer.
+  function land(id, ms) {
+    var a = plain(id)
+    if (/^[0-9a-f]+$/i.test(a)) Hyprland.dispatch("function() local p = hl.plugin and hl.plugin.liftoff if p and p.land then p.land(\"" + a + "\", " + ms + ") end end")
+  }
   function focusWorkspace(n) {
     if (n > 0) still(["hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })"])
   }
