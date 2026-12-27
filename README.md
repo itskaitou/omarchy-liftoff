@@ -124,13 +124,15 @@ Write it again when the chat changes. `cwd` can be left out. Liftoff only reads 
 liftoff state                          # every workspace and window
 liftoff name 1 "Trading"               # shows in the overview at once
 liftoff focus trading
-liftoff move spotify 4                 # you stay where you are
+liftoff move spotify 4                 # see it go, and land where you were
 liftoff swap 2 5                       # names go along
 liftoff compact                        # 1, 4, 7 become 1, 2, 3
 liftoff undo                           # the last swap, compact or apply
 liftoff open trading                   # a saved workspace, windows and all
 liftoff session restore                # all of what was open before the last logout
 ```
+
+What moves, swaps, names or takes back shows itself: the overview comes up, every window glides to its new place, and you land in the window you were in, wherever that went. Esc or a click elsewhere, and you go there instead. `--background` or `--instant` does it without any of that, and so does something fullscreen in front.
 
 Everything takes `--json`. It needs Python 3, and nothing beyond that.
 
@@ -142,7 +144,7 @@ Ask a coding agent to tidy your workspaces, and it can sort the windows and name
 mkdir -p ~/.claude/skills && ln -s ~/.config/omarchy/plugins/itskaitou.liftoff/skill ~/.claude/skills/liftoff
 ```
 
-Other agents have a skills folder of their own, or just tell yours to run `liftoff help`. The first time it asks you a few questions and writes down your rules in `~/.config/omarchy/liftoff-tidy/default.md`, which you can edit. `liftoff undo` puts everything back.
+Other agents have a skills folder of their own, or just tell yours to run `liftoff help`. The first time it asks you a few questions and writes down your rules in `~/.config/omarchy/liftoff-tidy/default.md`, which you can edit. You see it happen from above, and `liftoff undo` puts everything back, the same way.
 
 An agent that tidies gets to see your window titles and the folders your terminals are in.
 

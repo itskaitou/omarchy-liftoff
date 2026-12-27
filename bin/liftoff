@@ -89,6 +89,9 @@ Tidy & Undo
   liftoff apply [--dry-run] plan.json     moves and names in one go (- is stdin)
   liftoff undo [--dry-run]                take back the last apply, compact or swap
 
+The overview shows what is moved, named or taken back, and you land in the window
+you were in. With --background nothing of that is seen.
+
 <ws> is a number or a name, <window> an address from `liftoff state`, or part of a
 title or app that only one window has. --json works with everything.
 More, with examples: liftoff help <command>"""
@@ -157,24 +160,29 @@ liftoff name --stdin                    JSON: {"1": "Trading", "2": null}
 
 A name shows in the overview at once. It stays with its workspace when that is
 moved, and goes when its last window does. 40 characters at most.
+The overview comes up to show a new one, unless you say --background (-b) or --instant.
 
   liftoff name 3 "Client work"
   liftoff name --batch 1=Trading "2=Client work" 3=""
   echo '{"1": "Trading"}' | liftoff name --stdin""",
-    "move": """liftoff move <window> <ws> [--beside <window> [--side left|right|top|bottom]] [--dry-run]
+    "move": """liftoff move <window> <ws> [--beside <window> [--side left|right|top|bottom]]
+                           [--background] [--dry-run]
 
-Moves a window. You, the keyboard and the pointer stay where you are. With --beside it
-takes that half of the other tile (right, unless you say): that needs Liftoff's Hyprland
-plugin and the dwindle layout, and otherwise the window goes where Hyprland puts it.
+Moves a window. The overview comes up to show it, and you land in the window you were in,
+also if that is the one that moved. With --background (-b, or --instant) nothing is shown, and
+you, the keyboard and the pointer stay where you are. With --beside it takes that half of the
+other tile (right, unless you say): that needs Liftoff's Hyprland plugin and the dwindle
+layout, and otherwise the window goes where Hyprland puts it.
 
   liftoff move 0x55d0c0ffee10 3
   liftoff move active 3                 the window with the keyboard
   liftoff move spotify Music
   liftoff move 0x55d0c0ffee10 3 --beside 0x55d0c0ffee20 --side left""",
-    "swap": """liftoff swap <ws> <ws> [--dry-run]
+    "swap": """liftoff swap <ws> <ws> [--background] [--dry-run]
 
 Two workspaces trade numbers, with all that is on them, as it was arranged, and their
 names. If one number is free, the other simply takes it. `liftoff undo` takes it back.
+The overview comes up to show it, unless you say --background (-b) or --instant.
 
   liftoff swap 2 5
   liftoff swap Trading 1""",
@@ -185,18 +193,29 @@ Goes to a workspace by number or name, whole or in part, or to a window. The poi
   liftoff focus 3
   liftoff focus trad
   liftoff focus 0x55d0c0ffee10""",
-    "compact": """liftoff compact [--monitor NAME] [--dry-run]
+    "compact": """liftoff compact [--monitor NAME] [--background] [--dry-run]
 
 Closes the gaps in the numbers: 1, 4, 7 become 1, 2, 3, in the same order and with their
 names, on every monitor or just one. `liftoff undo` takes it back.
+The overview comes up to show it, unless you say --background (-b) or --instant.
 
   liftoff compact --dry-run
   liftoff compact --monitor eDP-1""",
-    "apply": """liftoff apply [--dry-run] [plan.json | -]
+    "apply": """liftoff apply [--background | --instant] [--dry-run] [plan.json | -]
 
 Does a whole plan in one go: swaps, then moves, then names. Without a file it is read from
 stdin. The plan is checked before anything happens, and what was where is kept first, so
 `liftoff undo` can bring it back. --dry-run only says what would change.
+
+The overview comes up to show it: how things are, every window on its way to its new place,
+how they are now, and down into the window you were in, wherever that went. Esc, or a click
+on something else, and you go there instead; the plan is carried out all the same.
+
+  --background  nothing of it is seen, and you stay where you are. Also -b, or --instant
+
+With something fullscreen in front the overview stays away. JSON: changed, swaps[], moves[],
+names[], shown (the overview showed it), in_front (and you landed in your window; false if you
+went elsewhere, or nothing was shown)
 
   liftoff apply --dry-run plan.json
   echo '{"names": {"1": "Trading"}}' | liftoff apply
@@ -206,11 +225,12 @@ Example:
 
 JSON Schema:
 """ + json.dumps(SCHEMA, indent=2),
-    "undo": """liftoff undo [--dry-run]
+    "undo": """liftoff undo [--background | --instant] [--dry-run]
 
 Puts every window back on the workspace it was on before the last apply, compact or swap,
 and the names back as they were. Windows opened since stay where they are. Where tiles sat
-within a workspace is not kept. It goes back one step, and not across a logout.""",
+within a workspace is not kept. It goes back one step, and not across a logout.
+The overview comes up to show it, unless you say --background (-b) or --instant.""",
     "save": """liftoff save [ws] [--as "<name>"] [--force] [--dry-run]
 
 Keeps a workspace, the one in front unless you say, to open again another day: which apps,
@@ -588,8 +608,13 @@ class Change:
     def __init__(self, desk, names, swaps=(), moves=(), rename=None, restore=None):
         self.desk, self.old = desk, names
         self.swaps, self.moves, self.lua = [], [], []
+        here = [a for a, c in desk.windows.items() if c["workspace"]["id"] == desk.current]
+        self.bare = not here
+        # On an empty workspace the last one used is somewhere else, and nobody is in it.
+        self.front = next((a for a in here if desk.windows[a].get("focusHistoryID") == 0), None)
         at = {a: c["workspace"]["id"] for a, c in desk.windows.items()}
         exist, active, named = dict(desk.exist), set(desk.active.values()), dict(names)
+        self.went = {n: n for n in exist}  # workspace -> its number after the swaps
 
         for a, b in swaps:
             if a == b or (a not in exist and b not in exist):
@@ -611,6 +636,7 @@ class Change:
             exist = {other.get(n, n): m for n, m in exist.items()}
             active = {other.get(n, n) for n in active}
             named = {other.get(n, n): v for n, v in named.items()}
+            self.went = {was: other.get(n, n) for was, n in self.went.items()}
 
         had = set(at.values())
         for m in moves:
@@ -643,7 +669,7 @@ class Change:
                 kept[n] = name
             else:
                 raise Oops(f"Workspace {n} is empty. A name lasts as long as the windows there: move one first.")
-        self.at, self.names = at, kept
+        self.at, self.names, self.exist = at, kept, exist
         self.renames = [{"workspace": n, "from": named.get(n), "to": kept.get(n)} for n in sorted({*named, *kept}) if named.get(n) != kept.get(n)]
 
     def __bool__(self):
@@ -691,6 +717,28 @@ class Change:
         if self.names != self.old:
             write_names(self.desk, self.names)
 
+    def touched(self):
+        """The workspaces it is about, by their numbers afterwards: those that get a window, another number or another
+        name. One that is only left by windows is not among them, nor one that is no more."""
+        there = {*self.at.values(), *(self.went.get(n, n) for n in self.desk.active.values())}
+        return sorted(({n for was, n in self.went.items() if n != was} | {m["to"] for m in self.moves} | {r["workspace"] for r in self.renames}) & there)
+
+    def seen_from(self, monitor):
+        """Whether any of it shows on this monitor."""
+        return any(self.desk.exist.get(m["from"]) == monitor for m in self.moves) or any(self.exist.get(n) == monitor for n in self.touched())
+
+    def landing(self):
+        """(workspace, window) to come down on: the window the user was in, wherever it is by now. Without one, the
+        workspace they were on, or the first of those it was about if that has just lost all it had."""
+        now, was = self.desk.windows, self.desk.current
+        if self.front in now:
+            return now[self.front]["workspace"]["id"], self.front
+        ws = self.went.get(was, was)
+        full = {c["workspace"]["id"] for c in now.values()}
+        if self.bare or ws in full:
+            return ws, None
+        return next((n for n in self.touched() if n in full), ws), None
+
     def beside(self, m):
         w, o = self.desk.windows.get(m["window"]), self.desk.windows.get(m["beside"])
         if not w or not o or w["floating"] or o["floating"]:
@@ -700,17 +748,49 @@ class Change:
         return first["at"][i] + first["size"][i] <= then["at"][i] + 1 and abs(w["at"][1 - i] - o["at"][1 - i]) < 4
 
 
+def show_off(change, o):
+    """The overview, up and showing how things are, if it comes up to show this. It does not over something fullscreen,
+    nor while the user is busy in it."""
+    front = next((m["name"] for m in change.desk.monitors if m["focused"]), None)
+    if o["background"] or o["instant"] or not change.seen_from(front):
+        return None
+    overview = Overview()
+    went = {str(a): b for a, b in change.went.items() if a != b}
+    if not overview.lift("arrange", change.desk.current, "undo" if o.get("undoing") else "", all=[[n, ""] for n in change.touched()], went=went):
+        return None
+    said = overview.hear(3, "up", "stayed")
+    if not said:
+        overview.tell(do="cancel")
+    return overview if said == "up" else None  # they went down again already: then it is done without
+
+
 def carry_out(change, o, keep=None, what="Done."):
+    """Does it, for the user to see. Returns what is left for when others may change things again:
+    to wait until they are down, and to say what was done."""
+    guide = there = None
     if not o["dry-run"] and change:
-        change.do(keep)
-    if o["json"]:
-        show(change.result(dry_run=o["dry-run"]))
-    elif not change:
-        print("Nothing to change.")
-    else:
-        print("\n".join([("Would change:" if o["dry-run"] else what), *change.lines()]))
-        if keep and not o["dry-run"]:
-            print("`liftoff undo` takes it back.")
+        guide = show_off(change, o)
+        try:
+            change.do(keep)
+            if guide:
+                about = {*change.touched(), *(change.went.get(m["from"], m["from"]) for m in change.moves)}
+                wake([a for a, c in change.desk.windows.items() if c["workspace"]["id"] in about])
+                there = change.landing()
+        finally:
+            if guide and not there:
+                guide.tell(do="cancel")
+
+    def finish():
+        landed = guide.ready(*there) if guide else None
+        if o["json"]:
+            show(change.result(dry_run=o["dry-run"], shown=guide is not None, in_front=landed is True))
+        elif not change:
+            print("Nothing to change.")
+        else:
+            print("\n".join([("Would change:" if o["dry-run"] else what), *change.lines()]))
+            if keep and not o["dry-run"]:
+                print("`liftoff undo` takes it back.")
+    return finish
 
 
 # ---- commands
@@ -853,7 +933,8 @@ def do_name(args, o):
                 show({"workspace": ws, "name": names.get(ws)}) if o["json"] else print(names.get(ws, ""))
                 return
             wanted = [(ws, " ".join(args))]
-        carry_out(Change(desk, names, rename={workspace(k, names): check_name(v) for k, v in wanted}), o)
+        finish = carry_out(Change(desk, names, rename={workspace(k, names): check_name(v) for k, v in wanted}), o)
+    finish()
 
 
 def do_move(args, o):
@@ -866,7 +947,8 @@ def do_move(args, o):
         move = {"window": desk.window(args[0]), "workspace": workspace(args[1], names)}
         if o["beside"]:
             move.update(beside=desk.window(o["beside"]), side=side(o["side"]))
-        carry_out(Change(desk, names, moves=[move]), o)
+        finish = carry_out(Change(desk, names, moves=[move]), o)
+    finish()
 
 
 def do_swap(args, o):
@@ -874,7 +956,8 @@ def do_swap(args, o):
     with alone():
         desk = Desk()
         names = read_names(desk)
-        carry_out(Change(desk, names, swaps=[[workspace(a, names) for a in args]]), o, "swap")
+        finish = carry_out(Change(desk, names, swaps=[[workspace(a, names) for a in args]]), o, "swap")
+    finish()
 
 
 def do_focus(args, o):
@@ -917,7 +1000,8 @@ def do_compact(args, o):
         desk = Desk()
         if o["monitor"] and o["monitor"] not in desk.active:
             raise Oops(f"No monitor is called {o['monitor']}. There are: " + ", ".join(desk.active))
-        carry_out(Change(desk, read_names(desk), swaps=packed(desk, o["monitor"])), o, "compact")
+        finish = carry_out(Change(desk, read_names(desk), swaps=packed(desk, o["monitor"])), o, "compact")
+    finish()
 
 
 def from_json(text):
@@ -989,7 +1073,8 @@ def do_apply(args, o):
     p = from_json(text)
     with alone():
         desk = Desk()
-        carry_out(Change(desk, read_names(desk), **plan(desk, p)), o, "apply")
+        finish = carry_out(Change(desk, read_names(desk), **plan(desk, p)), o, "apply")
+    finish()
 
 
 def do_undo(args, o):
@@ -1009,11 +1094,12 @@ def do_undo(args, o):
                 done.update(desk.windows[a].get("grouped", []))
         change = Change(desk, names, swaps=swaps, moves=moves, restore={int(n): v for n, v in was["names"].items()})
         gone = [a for a in was["windows"] if a not in desk.windows]
-        carry_out(change, o, what=f"Took back the last {was['what']}.")
-        if gone and not o["json"]:
-            print(f"{len(gone)} window{'s have' if len(gone) > 1 else ' has'} closed since.")
+        finish = carry_out(change, {**o, "undoing": True}, what=f"Took back the last {was['what']}.")
         if not o["dry-run"]:
             os.unlink(UNDO)
+    finish()
+    if gone and not o["json"]:
+        print(f"{len(gone)} window{'s have' if len(gone) > 1 else ' has'} closed since.")
 
 
 # ---- saved workspaces
@@ -2964,8 +3050,9 @@ def do_help(args, o):
 COMMANDS = {"help": do_help, "state": do_state, "name": do_name, "move": do_move, "swap": do_swap, "focus": do_focus, "compact": do_compact,
             "save": do_save, "open": do_open, "saved": do_saved, "apply": do_apply, "undo": do_undo, "tidy": do_tidy, "toggle": do_toggle, "session": do_session}
 # Which options each takes; True for one with a value.
-OPTIONS = {"name": {"clear": 0, "current": 0, "batch": 0, "stdin": 0, "dry-run": 0}, "move": {"beside": 1, "side": 1, "dry-run": 0}, "swap": {"dry-run": 0},
-           "compact": {"monitor": 1, "dry-run": 0}, "apply": {"dry-run": 0}, "undo": {"dry-run": 0}, "tidy": {"template": 1},
+UNSEEN = {"background": 0, "instant": 0, "dry-run": 0}  # those that arrange things show it, unless told not to
+OPTIONS = {"name": {"clear": 0, "current": 0, "batch": 0, "stdin": 0, **UNSEEN}, "move": {"beside": 1, "side": 1, **UNSEEN}, "swap": UNSEEN,
+           "compact": {"monitor": 1, **UNSEEN}, "apply": UNSEEN, "undo": UNSEEN, "tidy": {"template": 1},
            "save": {"as": 1, "force": 0, "dry-run": 0}, "open": {"ws": 1, "new": 0, "background": 0, "no-focus": 0, "go": 0, "instant": 0, "wait": 1, "dry-run": 0},
            "session": {"replace": 0, "background": 0, "no-focus": 0, "go": 0, "instant": 0, "wait": 1, "force": 0, "quiet": 0, "dry-run": 0}}
 

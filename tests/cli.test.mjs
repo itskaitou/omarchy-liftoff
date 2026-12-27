@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, copyFileSync, chmodSync, readFileSync, writeFil
 import { spawnSync, spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
+import { createServer } from "node:net"
 import { join, delimiter } from "node:path"
 import test, { after } from "node:test"
 import assert from "node:assert/strict"
@@ -199,6 +200,70 @@ test("tidy templates: three to start with, and your own, which go first", () => 
   assert.equal(d.ok(["tidy", "rules", "coding"]), "# Coding\n\n- Editor left, tests right.\n"); assert.ok(d.run(["tidy", "rules", "coding"]).err.includes("coding.md")); assert.match(d.ok(["tidy", "rules", "by app"]), /^# By app/)
   const r = d.run(["tidy", "context", "--template", "codign"]); assert.equal(r.code, 2); assert.match(r.err, /Did you mean coding\? There are: coding, focus, by-app, by-project/)
   assert.match(d.run(["tidy", "context", "--template", "../../x"]).err, /no template/); assert.match(d.run(["tidy", "templates", "--template", "focus"]).err, /goes with/)
+})
+// The overview, as far as the command can tell: it hears what is sent through Hyprland, and answers on its socket.
+// says: what it answers to each, and act: something that happens on the desktop when it has said so.
+async function overview(d, says, act = {}) {
+  const dir = d.at("run/hypr/one"), heard = [], all = []
+  mkdirSync(dir, { recursive: true })
+  const server = createServer(s => { all.push(s); s.on("error", () => {}) })
+  await new Promise(r => server.listen(join(dir, ".socket2.sock"), r))
+  let seen = d.now().log.length
+  const timer = setInterval(() => {
+    let log; try { log = d.now().log } catch { return } // it is being written
+    for (; seen < log.length; seen++) {
+      const m = /^hl\.dsp\.event\("liftoff (.*)"\)$/.exec(log[seen]); if (!m) continue
+      const e = JSON.parse(m[1].replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(+n))); heard.push(e); heard.where = heard.where || d.where()
+      for (const is of says[e.do] || []) { act[is]?.(); all.forEach(s => s.write(`workspacev2>>1,1\ncustom>>liftoff ${JSON.stringify({ re: e.token, is })}\n`)) }
+    }
+  }, 4)
+  const run = (args, input = "") => new Promise(r => { const p = spawn(cli, [...args, "--json"], { env: d.env }); let out = ""; p.stdout.on("data", x => out += x); p.on("exit", () => setTimeout(() => r(JSON.parse(out)), 12)); p.stdin.end(input) })
+  return { heard, run, close: () => { clearInterval(timer); all.forEach(s => s.destroy()); server.close() } }
+}
+const SHOW = { arrange: ["coming", "up"], ready: ["here", "landed"] }
+const seenBy = async (d, says, f, act) => { const o = await overview(d, says, act); try { return await f(o) } finally { o.close() } }
+test("arranging is shown: first how it was, then you land in your window, wherever it went", async () => {
+  const d = desk({ 2: "Old" }), was = d.where()
+  await seenBy(d, SHOW, async o => {
+    let r = await o.run(["apply"], JSON.stringify({ swaps: [[5, 2]], moves: [{ window: A, workspace: 3 }, { window: B, workspace: 3 }], names: { 3: "Code" } }))
+    assert.deepEqual(o.heard.map(e => e.do), ["arrange", "ready"]); assert.deepEqual(o.heard.where, was, "nothing has moved before it is up")
+    assert.equal(o.heard[0].ws, 1); assert.deepEqual(o.heard[0].all.map(a => a[0]), [2, 3]); assert.deepEqual(o.heard[0].went, { 2: 5, 5: 2 })
+    assert.deepEqual([o.heard[1].ws, o.heard[1].first], [3, A]); assert.deepEqual([r.shown, r.in_front, d.where()[A]], [true, true, 3])
+    d.set(q => q.monitors[0].active = 3); o.heard.length = 0
+    r = await o.run(["undo"]); assert.deepEqual(o.heard.map(e => [e.do, e.ws, e.first || ""]), [["arrange", 3, ""], ["ready", 1, A]]); assert.deepEqual(d.where(), was); assert.deepEqual(d.names(), { 2: "Old" }); assert.equal(r.shown, true)
+  })
+})
+test("arranging is shown: each command that does, and where it lands", async () => {
+  const d = desk({ 1: "One" })
+  await seenBy(d, SHOW, async o => {
+    const ready = async (...args) => { o.heard.length = 0; await o.run(args); const e = o.heard.at(-1); return [o.heard.length, e?.ws, e?.first] }
+    assert.deepEqual(await ready("name", "2", "Two"), [2, 1, A]); assert.deepEqual(await ready("move", E, "2"), [2, 1, A])
+    assert.deepEqual(await ready("swap", "1", "5"), [2, 5, A], "along with what you were on"); assert.deepEqual(await ready("undo"), [2, 1, A]); assert.deepEqual(await ready("compact"), [2, 1, A])
+    d.set(q => q.monitors[0].active = 9); assert.deepEqual(await ready("name", "1", "Uno"), [2, 9, ""], "on an empty one you are in no window")
+  })
+})
+test("arranging is not shown when told so, when nothing changes, or out of sight", async () => {
+  const d = desk({ 1: "One" }), p = JSON.stringify({ moves: [{ window: B, workspace: 5 }] })
+  await seenBy(d, SHOW, async o => {
+    for (const flag of ["--background", "-b", "--instant"]) {
+      const r = await o.run(["apply", flag], p); assert.deepEqual([r.changed, r.shown, r.in_front, d.where()[B]], [true, false, false, 5]); assert.equal((await o.run(["undo", flag])).shown, false); assert.equal(d.where()[B], 2)
+      for (const args of [["name", "1", "X" + flag], ["move", B, "5"], ["swap", "1", "2"], ["swap", "1", "2"], ["move", B, "2"], ["compact"]]) assert.equal((await o.run([...args, flag])).changed, true, args.join(" "))
+      await o.run(["undo", flag])
+    }
+    await o.run(["apply", "--dry-run"], p); await o.run(["apply"], "{}"); await o.run(["compact", "-n"]); await o.run(["name", "1"]); await o.run(["state"]); await o.run(["tidy", "context"])
+    assert.equal((await o.run(["name", "11", "Films"])).shown, false, "on the other monitor"); assert.deepEqual(o.heard, [])
+  })
+})
+test("arranging when the overview will not, or you go elsewhere: done all the same", async () => {
+  const p = JSON.stringify({ moves: [{ window: A, workspace: 5 }] }), go = says => { const d = desk(); return seenBy(d, says, async o => { const t = Date.now(), r = await o.run(["apply"], p); assert.equal(d.where()[A], 5); return [o.heard.map(e => e.do).join(" "), r.shown, r.in_front, Date.now() - t < 1500] }) }
+  assert.deepEqual(await go({ arrange: ["no"] }), ["arrange", false, false, true]); assert.deepEqual(await go({}), ["arrange cancel", false, false, true])
+  assert.deepEqual(await go({ arrange: ["coming", "stayed"] }), ["arrange", false, false, true]); assert.deepEqual(await go({ ...SHOW, ready: ["here", "stayed"] }), ["arrange ready", true, false, true])
+  const d = desk({}, { deaf: true }); await seenBy(d, SHOW, async o => { const r = await o.run(["apply"], p); assert.equal(r.ok, false); assert.deepEqual(o.heard.map(e => e.do), ["arrange", "cancel"], "it does not stay up") })
+})
+test("landing when your window closed meanwhile: where you were, or on what was arranged if that is empty now", async () => {
+  const shut = id => d => d.set(q => q.windows = q.windows.filter(w => w.id !== id)), go = async (p, act, more) => { const d = desk({}, more); return seenBy(d, SHOW, async o => { await o.run(["apply"], JSON.stringify(p)); const e = o.heard.at(-1); return [e.do, e.ws, e.first] }, { up: () => act(d) }) }
+  assert.deepEqual(await go({ moves: [{ window: B, workspace: 5 }] }, shut(A)), ["ready", 5, ""])
+  assert.deepEqual(await go({ moves: [{ window: B, workspace: 1 }] }, shut(A)), ["ready", 1, ""])
 })
 test("toggle", () => { const d = desk(); d.ok(["toggle"]); assert.deepEqual(d.now().log, ['hl.dsp.global("liftoff:toggle")']) })
 test("many at once: no name is lost", async () => {

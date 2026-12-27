@@ -84,8 +84,38 @@ Item {
         live: false
         hideSource: visible
       }
+
+      // While things are arranged, Hyprland gives no picture of a window until it has its
+      // new size. Until there has been one for a moment, the last one before that fills
+      // its place, and then makes way for it.
+      property bool keeps: false
+      property bool fresh: false
+      property size had
+      function follow() { fresh = false; had = Qt.size(width, height); keeps = root.keeping && !hush && view.hasContent }
+      Component.onCompleted: follow()
+      Connections {
+        target: root
+        function onKeepingChanged() { photo.follow() }
+      }
+      Connections {
+        target: view
+        enabled: photo.keeps
+        function onHasContentChanged() { if (view.hasContent) thaw.restart(); else photo.fresh = false }
+      }
+      Timer { id: thaw; interval: 90; repeat: true; running: photo.keeps && !photo.fresh && !root.stopped; onTriggered: photo.fresh = view.hasContent }
+      Loader {
+        active: photo.keeps
+        opacity: photo.fresh ? 0 : 1
+        Behavior on opacity { enabled: photo.fresh; NumberAnimation { duration: 140 } }
+        transformOrigin: Item.TopLeft
+        // All of its place, and never out of shape.
+        scale: photo.had.width > 0 && photo.had.height > 0 ? Math.max(photo.width / photo.had.width, photo.height / photo.had.height) : 1
+        sourceComponent: ShaderEffectSource { width: photo.had.width; height: photo.had.height; sourceItem: view; live: false }
+      }
     }
   }
+  property bool keeping: false // the pictures there are now, until there are new ones
+  property bool stopped: false // and nothing new is worth showing yet
 
   // An answer from Hyprland that was on its way while a window closed makes
   // Quickshell list that window again, for good. So keep count of what is gone:
@@ -515,7 +545,11 @@ Item {
   // `liftoff open`, run by someone or their agent, asks to be shown, in an event of
   // Hyprland's own: { do: "open", "focus", "ready" or "cancel", token, ... }.
   // Of a session too, which has all: [[number, name]], and says "part" for each that is done.
+  // `liftoff apply` and all else that arranges things: "arrange", with went, { old number: new }, and once
+  // that is done "ready", with ws and first, where to land.
   signal wanted(string what, string token, int ws, string name, real wait, var all, bool last)
+  signal arranging(string token, int ws, string name, var all, var went)
+  signal arranged(string token, int ws, string first)
   function hear(text) {
     var d = null
     try { d = JSON.parse(text) } catch (e) {}
@@ -523,6 +557,8 @@ Item {
     // Windows are about to be closed from there: no pictures of those.
     if (d.do === "closing") hushAll(windows().map(function(t) { return String(t.address) }))
     else if (d.do === "part") fill(d.token, Math.round(d.was) || 0, Math.round(d.ws) || 0)
+    else if (d.do === "arrange") arranging(d.token, Math.round(d.ws) || 0, String(d.name || ""), Array.isArray(d.all) ? d.all : [], d.went || {})
+    else if (d.do === "ready" && !(arriving && arriving.token === d.token)) arranged(d.token, Math.round(d.ws) || 0, plain(d.first || ""))
     else if (d.do === "ready") built(d.token, Math.round(d.ws) || 0, String(d.first || ""))
     else {
       if (d.do === "cancel" && d.error) note(String(d.error))

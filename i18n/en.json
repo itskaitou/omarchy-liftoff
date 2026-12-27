@@ -6,6 +6,8 @@
   "find.open": "enter to open",
   "find.opening": "Opening %1…",
   "find.going": "Going to %1",
+  "arrange": "Arranging your workspaces…",
+  "arrange.undo": "Putting everything back…",
   "saved.windows": "%1 windows",
   "saved.window": "1 window",
   "saved.tabs": "%1 tabs",

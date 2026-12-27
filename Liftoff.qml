@@ -113,6 +113,7 @@ Item {
   }
   function takeNames(d) {
     recent = d.recent
+    if (holding) { arranging.names = d; return } // they change along with the rest, see rearrange()
     if (Names.same(d.names, called)) return
     // A name that is new somewhere may be of an empty workspace: ask again.
     var had = Object.assign({}, peopled)
@@ -143,7 +144,7 @@ Item {
   // The name goes once a workspace has lost its last window, or is no more. Not
   // while one is on its way to another number, and not by an older answer.
   function counted(used, there, at) {
-    if (swapped || dropped || at <= calledAt) { countAgain.restart(); return }
+    if (swapped || dropped || holding || at <= calledAt) { countAgain.restart(); return }
     var gone = Names.stale(called, used, there, peopled)
     peopled = used
     if (gone.length) rename(function(names) { return Names.renumber(names, {}, gone) })
@@ -275,7 +276,7 @@ Item {
   function kin(ws) { for (var i = 0; bloom && i < bloom.all.length; i++) if (bloom.all[i].ws === ws) return bloom.all[i]; return null }
   // Those of a session each fill up on their own.
   property var veils: ({})
-  function veil(ws) { return !kin(ws) ? 1 : bloom.all.length === 1 ? unveil : 1 - Math.pow(1 - (veils[ws] || 0), 3) }
+  function veil(ws) { return !kin(ws) || bloom.arranged ? 1 : bloom.all.length === 1 ? unveil : 1 - Math.pow(1 - (veils[ws] || 0), 3) }
   function pictured(ws) { for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === ws && !t.ready) return false } return true }
   // The ones all this is about, for as long as it is.
   readonly property var spots: bloom && bloom.grown && !bloom.fading && (summoned || bloom.landing) && (prefs.view !== "spread" || bloom.ready) ? bloom.all.map(function(m) { return m.ws }) : []
@@ -337,7 +338,7 @@ Item {
   }
   // `liftoff open` asks for it.
   function wanted(what, token, ws, name, wait, all, last) {
-    if (what === "cancel") { if (bloom && bloom.token === token) wither(); return }
+    if (what === "cancel") { if (bloom && bloom.token === token) wither(); else giveUp(token); return }
     var a = asking
     asking = null
     // You asked for it here, and left before it came: it is finished without you.
@@ -347,6 +348,7 @@ Item {
     desktop.answer(token, "coming")
     editDone(true)
     cardShut()
+    handsOn() // this goes before what was being arranged
     if (!there) desktop.build(token, wait)
     sprout(token, ws, name, !there, !up, all, last)
     if (!up) { aim(1); openW = 23 } // nobody's hand is waiting for this one
@@ -386,6 +388,7 @@ Item {
   function wither() {
     var back = bloom.lifted && summoned !== null
     summoned = null
+    giveUp(bloom.token)
     descend.stop(); unveiling.stop()
     var gone = shown && snap && bloom.grown ? bloom.all.map(function(m) { return m.ws }).filter(function(n) { return ids.indexOf(n) !== -1 && n !== cur && !on(n).length }) : []
     if (gone.length) {
@@ -413,6 +416,146 @@ Item {
     }
   }
   Timer { id: goBack; interval: 420; onTriggered: if (root.target === 1 && !root.held && !root.bloom && !root.ring && !root.query) root.leave() }
+
+  // ---- things being arranged, by `liftoff apply` and the like: seen from above
+  // Up, a moment to see how it was, and then all of it at once: every window on its way to
+  // where it goes, workspaces with their new numbers and names, new ones growing and those
+  // left empty shrinking away. A moment to see how it is now, and down into the window you
+  // were in, wherever that is. Until the command says it is done nothing moves here, or
+  // you would see it come about in bits.
+  //
+  // { token, went: old number -> new, hold: it is at work, names: those it has given, until we show them, first, ws, tries }
+  property var arranging: null
+  readonly property bool holding: arranging !== null && arranging.hold
+  property var flying: ({})    // windows on their way to another workspace
+  property var ghosts: ({})    // workspaces that are no more, on their way out: number -> where to
+  readonly property var ghostly: Object.keys(ghosts).map(Number).filter(function(n) { return ids.indexOf(n) === -1 })
+  readonly property int glidePace: 13
+  function arrange(token, ws, name, all, went) {
+    var up = target === 1, busy = swiping || held || dropped || swapped || editing || cardOpen || query !== "" || bloom || summoned || asking || arranging || stays
+    if (!(ws > 0) || (up && busy) || (!up && (swiping || (!shown && desktop.fullscreen))) || desktop.elsewhere(ws) || !begin()) { desktop.answer(token, "no"); return }
+    desktop.answer(token, "coming")
+    witherOver.stop(); goBack.stop(); unveiling.stop(); descend.stop()
+    veils = {}; unveil = 1; ghosts = {}; flying = {}
+    arranging = { token: token, went: went, hold: false, names: null, first: "", ws: 0, tries: 0 }
+    bloom = {
+      all: all.map(function(a) { return { ws: Math.round(a[0]), name: "", fresh: false, ready: true, at: 0 } }), last: false, gone: [],
+      token: token, ws: ws, name: name, made: false, arranged: true, lifted: !up, grown: false, ready: true, landing: false, fading: false
+    }
+    summoned = { token: token, name: name, made: false, arranged: true, ws: 0, first: "", tries: 0, at: 0 }
+    ring = false
+    if (up && p > 0.985) { atWork(); return }
+    if (!up) { aim(1); openW = 23 }
+    upSince = 0
+    upSoon.restart()
+  }
+  property real upSince: 0
+  Timer {
+    id: upSoon
+    interval: 16; repeat: true
+    onTriggered: {
+      if (!root.arranging || root.target !== 1) { stop(); return } // down again: hide() says so
+      if (root.swiping || root.p < 0.985 || !root.onScreen) return
+      if (!root.upSince) root.upSince = Date.now()
+      if (Date.now() - root.upSince < 190) return
+      stop()
+      root.atWork()
+    }
+  }
+  function atWork() {
+    arranging = Object.assign({}, arranging, { hold: true })
+    // Where windows go, Hyprland would go too when the overview is left.
+    var to = Object.assign({}, sent)
+    bloom.all.forEach(function(m) { if (m.ws !== cur) to[m.ws] = true })
+    sent = to
+    desktop.stopped = true
+    desktop.keeping = true
+    workOver.restart()
+    workNow.restart()
+  }
+  Timer { id: workNow; interval: 50; onTriggered: if (root.holding) root.desktop.answer(root.arranging.token, "up") } // the pictures have been kept by then
+  Timer { id: workOver; interval: 3000; onTriggered: if (root.holding) { if (root.bloom && root.bloom.token === root.arranging.token) root.wither(); else root.giveUp(root.arranging.token) } } // it was stopped halfway
+  // Nothing comes of showing it, so things are again as they are.
+  function giveUp(token) {
+    var a = arranging
+    if (!a || a.token !== token) return
+    arranging = null
+    upSoon.stop(); workOver.stop(); workDone.stop(); workNow.stop()
+    desktop.keeping = desktop.stopped = false
+    if (!a.hold) return
+    if (a.names) takeNames(a.names)
+    follow()
+  }
+  // It is done.
+  function arranged(token, ws, first) {
+    var s = summoned && summoned.token === token
+    desktop.answer(token, s ? "here" : "stayed")
+    if (!holding || arranging.token !== token) return
+    arranging = Object.assign({}, arranging, { ws: ws, first: first })
+    desktop.refresh()
+    workDone.restart()
+  }
+  Timer {
+    id: workDone // Hyprland has said by now where everything is
+    interval: 70
+    onTriggered: {
+      var a = root.arranging, s = a && a.first && root.shown ? root.desktop.snapshot() : null
+      if (!a) return
+      // Or it has not after all.
+      if (s && a.tries++ < 5 && s.wins.some(function(w) { return w.id === a.first && w.ws !== a.ws })) { root.desktop.refresh(); interval = 40; restart(); return }
+      interval = 70
+      root.rearrange()
+    }
+  }
+  function rearrange() {
+    var a = arranging, now = function(n) { return a.went[n] || n }, had = ids, before = disp, at = {}, from = {}
+    workOver.stop()
+    arranging = null
+    desktop.stopped = false
+    if (a.names) takeNames(a.names)
+    if (!shown || !snap) return
+    wins.forEach(function(w) { at[w.id] = now(w.ws) })
+    var mine = bloom && bloom.token === a.token
+    follow(from, function() {
+      var gone = {}, fly = {}
+      had.forEach(function(n) {
+        var d = before["p" + n], to = now(n)
+        if (!d) return
+        if (to !== n) from["p" + to] = d
+        if (ids.indexOf(to) === -1) gone[to] = shrunk(d)
+      })
+      ghosts = gone
+      wins.forEach(function(w) { if (at[w.id] && at[w.id] !== w.ws) fly[w.id] = true })
+      flying = fly
+      if (mine) bloomed({ grown: true, all: bloom.all.filter(function(m) { return ids.indexOf(m.ws) !== -1 }) })
+      var out = place(p)
+      ids.forEach(function(n) { if (!had.some(function(o) { return now(o) === n })) from["p" + n] = shrunk(out["p" + n]) })
+    })
+    if (mine && !bloom.grown) bloomed({ grown: true })
+    for (var k in off) { off[k].pace = glidePace; off[k].calm = true }
+    // Those that go elsewhere set off one after the other, in the order they are on the screen.
+    var l = Object.keys(flying).filter(function(id) { return off["w" + id] }).sort(function(x, y) { var c = before["w" + x], d = before["w" + y]; return c.x - d.x || c.y - d.y })
+    l.forEach(function(id, i) { off["w" + id].wait = l.length < 2 ? 0 : Math.min(0.045 * i, 0.27 * i / (l.length - 1)) })
+    var s = summoned
+    if (!s || s.token !== a.token) return
+    s.ws = a.ws; s.first = a.first
+    descend.restart()
+  }
+  function atRest() {
+    for (var k in off) { var o = off[k]; if (o.wait > 0 || Math.abs(o.x) > 3 || Math.abs(o.y) > 3 || Math.abs(o.k) > 0.003 || Math.abs(o.nw) > 6 || Math.abs(o.nh) > 6) return false }
+    return true
+  }
+  Timer { id: forget; interval: 1500; onTriggered: if (!root.arranging && !(root.bloom && root.bloom.arranged)) root.desktop.keeping = false }
+  // You have taken something in hand: then you stay.
+  function handsOn() {
+    if (!summoned || !summoned.arranged || !summoned.ws) return
+    descend.stop()
+    desktop.answer(summoned.token, "stayed")
+    summoned = null
+    flying = {}
+    rebase(function() { bloom = null })
+    forget.restart()
+  }
 
   // One workspace of a session is done.
   function filled(token, was, ws) {
@@ -451,6 +594,7 @@ Item {
     onTriggered: {
       var s = root.summoned, b = root.bloom
       if (!s || !s.ws || !b) { stop(); return }
+      if (s.arranged && root.held && root.held.moved) { root.handsOn(); return }
       // With something in hand it can wait.
       if (root.swiping || root.held || root.dropped || root.swapped || root.editing || root.cardOpen) return
       if (!s.at) {
@@ -458,24 +602,30 @@ Item {
         // Pictures first, and it is in its place, but not at any price.
         var o = root.off["p" + s.ws], ready = !o || (Math.abs(o.x) < 3 && Math.abs(o.y) < 3 && Math.abs(o.k) < 0.003)
         ready = ready && root.pictured(s.ws) && b.all.every(function(m) { return root.pictured(m.ws) })
-        if (!ready && s.tries++ < 28) return
+        if (s.arranged) ready = ready && root.atRest()
+        if (!ready && s.tries++ < (s.arranged ? 110 : 28)) return
+        if (s.arranged) { s.at = Date.now(); root.flying = {}; return }
         // And all of it to be seen: we never go down into something half there.
         if (b.all.length > 1 && b.made) { if (b.all.some(function(m) { return !(root.veils[m.ws] >= 1) })) { tick.start(); return } }
         else if (root.unveil < 1) { if (!unveiling.running) unveiling.restart(); return }
         s.at = Date.now()
         return
       }
-      if (Date.now() - s.at < (b.all.length > 1 ? 380 : s.made ? 200 : 260)) return
+      if (Date.now() - s.at < (s.arranged ? 480 : b.all.length > 1 ? 380 : s.made ? 200 : 260)) return
       stop()
       root.touchdown(s)
     }
   }
   NumberAnimation { id: unveiling; target: root; property: "unveil"; to: 1; duration: Style.duration(170); easing.type: Easing.OutCubic }
   function touchdown(s) {
+    var w = s.arranged ? win(s.first) : null
+    if (w) s.ws = w.ws // should it have gone on meanwhile
     if (ids.indexOf(s.ws) === -1) { // on another monitor after all
       bloom = null
+      sent = {}
       leave()
-      desktop.focusWorkspace(s.ws)
+      if (s.arranged && s.first) desktop.focusWindow(s.first)
+      else desktop.focusWorkspace(s.ws)
       desktop.answer(s.token, "landed")
     } else {
       bloomed({ landing: true })
@@ -513,8 +663,8 @@ Item {
     return l.length ? l[0].id : ""
   }
 
-  function follow(grown) {
-    if (!shown || !desktop) return
+  function follow(grown, then) {
+    if (!shown || !desktop || holding) return
     var s = desktop.snapshot()
     if (!s || (snap && s.monitor !== snap.monitor)) return
     if (swapped) {
@@ -544,6 +694,7 @@ Item {
       if (ids.indexOf(look) === -1) look = cur
       if (sel && !win(sel)) sel = favourite(look)
       names()
+      if (then) then()
     }, from)
     if (closing && !win(closing)) closing = ""
     flingOver()
@@ -557,6 +708,8 @@ Item {
     function onKept(ws, fine) { if (root.kept && root.kept.ws === ws) { root.kept = fine ? { ws: ws, done: true } : null; keptOver.interval = 1300; keptOver.restart() } }
     function onOpened(token, ws, first, fine) { root.arrived(token, ws, first, fine) }
     function onWanted(what, token, ws, name, wait, all, last) { root.wanted(what, token, ws, name, wait, all, last) }
+    function onArranging(token, ws, name, all, went) { root.arrange(token, ws, name, all, went) }
+    function onArranged(token, ws, first) { root.arranged(token, ws, first) }
     function onPartly(token, was, ws) { root.filled(token, was, ws) }
     function onSessionOver(fine) { root.sessionOver(fine) }
     function onSessionKept(name, fine) { savedCard.kept(name, fine) }
@@ -670,6 +823,7 @@ Item {
     // Towards you by a few px, whatever its size.
     if (q) nearer(out, risen, 1 + 7 / Math.max(120, q.nw * q.k), 2)
     if (bloom && bloom.grown && !bloom.fading) bloom.all.forEach(function(m) { if (out["p" + m.ws]) nearer(out, m.ws, 1 + (swell.x - 1) * Math.max(0, Math.min(1, at)), 0).o *= petalOf(m) })
+    for (var g in ghosts) if (!out["p" + g]) out["p" + g] = ghosts[g]
     if (bloom && bloom.fading) bloom.gone.forEach(function(n) { if (out["p" + n]) out["p" + n] = shrunk(out["p" + n]) })
     part(out)
     return out
@@ -774,7 +928,7 @@ Item {
         q[a] = o[a] - raw[k][a]
         q.v[a] = (given ? (given.v && given.v[a]) || 0 : (old[k] ? old[k].v[a] : 0) + (va[k] ? va[k][a] : 0)) - (vb[k] ? vb[k][a] : 0)
       }
-      if (old[k] && old[k].calm) { q.pace = old[k].pace; q.calm = true }
+      if (old[k] && old[k].calm) { q.pace = old[k].pace; q.calm = true; q.wait = old[k].wait }
       next[k] = q
     }
     off = next
@@ -850,6 +1004,7 @@ Item {
     if (bloomStep(dt)) busy = true
     for (var k in off) {
       var f = off[k], alive = false
+      if (f.wait > 0) { f.wait -= dt; busy = true; continue }
       for (var i = 0; i < keys.length; i++) {
         var a = keys[i], eps = a === "k" || a === "o" ? 0.0004 : 0.12
         s = Motion.spring(f[a], f.v[a], f.pace || 32, dt)
@@ -908,7 +1063,7 @@ Item {
     snap = withBloom(s); cur = s.cur; look = s.cur
     pan = middle(cur); panStop()
     editing = 0; saving = false; toKeep = 0; kept = null; summon = -1; tapped = 0; query = ""; ring = false; cardShut(); asking = null; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
-    superDown = false; clearing = 0; closing = ""; closedAt = null; stays = null; leftAt = Date.now(); flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
+    superDown = false; clearing = 0; closing = ""; closedAt = null; stays = null; leftAt = Date.now(); flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}; ghosts = {}; flying = {}
     names()
     sel = favourite(cur)
     revealed = false
@@ -944,6 +1099,11 @@ Item {
     if (chosen && !chosen.id && target === 0) desktop.dropFocus()
     down()
     if (bloom && (bloom.ready || bloom.fading)) bloom = null
+    // Down before it had begun: then it is done without us.
+    if (arranging && !arranging.hold) desktop.answer(arranging.token, "stayed")
+    if (arranging) giveUp(arranging.token)
+    ghosts = {}; flying = {}
+    if (desktop && desktop.keeping) desktop.keeping = desktop.stopped = false
     flung = null; stays = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null
     held = null; dropped = null; cardShut()
     if (desktop) desktop.watching = false
@@ -989,7 +1149,7 @@ Item {
     if (look !== cur) rebase(function() { look = cur })
     aim(0, speed)
     if (snap && Object.keys(sent).length) {
-      var id = favourite(cur)
+      var id = holding ? "" : favourite(cur) // it may be on its way out
       going = { ws: cur, id: id, from: 0, tries: 0 }
       landOn(id, cur)
       if (id) desktop.focusWindow(id)
@@ -1054,7 +1214,7 @@ Item {
   function went(n) {
     // Hyprland goes to what wants attention by itself. We go there once it is to be seen.
     if (target === 1 && shown && n !== cur && (stays || (desktop.doubting && (n === clearing || (win(closing) || { ws: 0 }).ws === n)))) return
-    if (target !== 1 || !shown || !snap || !(n > 0) || n === cur || swapped || dropped) return
+    if (target !== 1 || !shown || !snap || !(n > 0) || n === cur || swapped || dropped || holding) return
     if (ids.indexOf(n) === -1 && Math.floor((n - 1) / 10) !== Math.floor((cur - 1) / 10)) { if (n < 9000) leave(); return } // on another monitor
     goTo(n)
   }
@@ -1573,6 +1733,7 @@ Item {
       if (Math.hypot(x - h.sx, y - h.sy) < 6 || prefs.view === "spread") return
       h.moved = true
       pressed = ""
+      handsOn()
     }
     var now = Date.now(), dt = Math.max(4, now - h.t) / 1000
     h.vx += ((x - h.x) / dt - h.vx) * 0.5
@@ -1864,7 +2025,7 @@ Item {
         }
 
         Repeater {
-          model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids }
+          model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids.concat(root.ghostly) }
           Plate {
             required property int modelData
             readonly property bool blooms: root.kin(modelData) !== null
@@ -1960,9 +2121,10 @@ Item {
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
             // overview opens that hands over to the selection.
-            line: lifted || (root.p < 0.02 && w && w.ws === root.cur && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
+            readonly property bool flies: root.flying[modelData] === true
+            line: lifted || flies || (root.p < 0.02 && w && w.ws === root.cur && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
               ? Commons.Color.accent : Qt.rgba(0.35, 0.35, 0.35, 0.67)
-            z: lifted ? 800 : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
+            z: lifted ? 800 : flies ? 331 + (w && w.floating ? 4 : 0) + (w ? Math.max(0, 4 - w.order) : 0) : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
             onReadyChanged: root.maybeReveal()
           }
         }
@@ -2118,7 +2280,7 @@ Item {
         }
 
         Repeater {
-          model: ScriptModel { values: root.prefs.view === "spread" ? [] : root.ids }
+          model: ScriptModel { values: root.prefs.view === "spread" ? [] : root.ids.concat(root.ghostly) }
           Item {
             id: head
             required property int modelData
@@ -2515,7 +2677,7 @@ Item {
             width: parent.width - (searchBox.busy ? 32 : go.width + 44)
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: searchBox.busy ? searchBox.goal.last ? strings.t("session.restoring") : strings.t(searchBox.goal.made === false ? "find.going" : "find.opening").arg(searchBox.goal.name) : root.query + "▏"
+            text: searchBox.busy ? searchBox.goal.arranged ? strings.t(searchBox.goal.name ? "arrange.undo" : "arrange") : searchBox.goal.last ? strings.t("session.restoring") : strings.t(searchBox.goal.made === false ? "find.going" : "find.opening").arg(searchBox.goal.name) : root.query + "▏"
             elide: searchBox.busy ? Text.ElideRight : Text.ElideLeft
             color: Commons.Color.menu.text
             font { family: Style.font.family; pixelSize: Style.font.title }
