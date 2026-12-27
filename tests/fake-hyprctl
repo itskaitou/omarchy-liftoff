@@ -60,8 +60,8 @@ else if (what[0] === "clients") out(D.windows.map((w, i) => ({
 else if (what[0] === "plugin") out(D.dwindle ? "Plugin liftoff by someone" : "no plugins loaded")
 else if (what[0] === "dispatch") {
   D.log.push(what[1])
-  const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)|p\.place, "(\w+)", "(\w+)", "(\w)"|window\.resize\(\{ x = (-?\d+), y = (-?\d+),( relative = true,)? window = "address:(0x\w+)"|window\.float\(\{ action = "(\w+)", window = "address:(0x\w+)"|window\.move\(\{ x = (-?\d+), y = (-?\d+), window = "address:(0x\w+)"|exec_cmd\("((?:\\.|[^"\\])*)", \{ workspace = "(\d+) silent" \}\)|focus\(\{ monitor = "([\w-]+)" \}\)/g
-  for (const [, a, b, ws, id, space, monitor, go, put, onto, side, rx, ry, relative, sized, float, floated, mx, my, moved, line, room, screen] of what[1].matchAll(step)) {
+  const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)|p\.place, "(\w+)", "(\w+)", "(\w)"|window\.resize\(\{ x = (-?\d+), y = (-?\d+),( relative = true,)? window = "address:(0x\w+)"|window\.float\(\{ action = "(\w+)", window = "address:(0x\w+)"|window\.move\(\{ x = (-?\d+), y = (-?\d+), window = "address:(0x\w+)"|exec_cmd\("((?:\\.|[^"\\])*)", \{ workspace = "(\d+) silent" \}\)|focus\(\{ monitor = "([\w-]+)" \}\)|window\.close\(\{ window = "address:(0x\w+)" \}\)/g
+  for (const [, a, b, ws, id, space, monitor, go, put, onto, side, rx, ry, relative, sized, float, floated, mx, my, moved, line, room, screen, shut] of what[1].matchAll(step)) {
     if (D.deaf) continue
     if (a) {
       if (spaces().some(w => w.id === +b)) { out(`workspace ${b} exists`); process.exit(1) }
@@ -90,6 +90,7 @@ else if (what[0] === "dispatch") {
     } else if (floated) D.windows.find(w => w.id === floated).floating = float === "set"
     else if (moved) D.windows.find(w => w.id === moved).at = [+mx, +my]
     else if (line) start(line.replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(+n)), +room)
+    else if (shut) D.windows = D.windows.filter(w => w.id !== shut || (D.stubborn || []).includes(w.cls))
     else if (screen) D.monitors.forEach(m => { m.focused = m.name === screen })
   }
   if (D.dwindle) tile()

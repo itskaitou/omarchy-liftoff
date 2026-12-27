@@ -1,6 +1,6 @@
 ---
 name: liftoff
-description: See, name, arrange, save and reopen the user's Omarchy (Hyprland) workspaces with the `liftoff` command. Use when they ask to tidy, sort, organize or name workspaces, to move windows between workspaces, to save a workspace or open a saved one ("open my trading workspace"), or what is open where.
+description: See, name, arrange, save and reopen the user's Omarchy (Hyprland) workspaces with the `liftoff` command. Use when they ask to tidy, sort, organize or name workspaces, to move windows between workspaces, to save a workspace or open a saved one ("open my trading workspace"), to save, open or restore all of them at once ("restore my workspaces", "switch to my work session"), or what is open where.
 ---
 
 # Liftoff
@@ -11,11 +11,19 @@ For a single thing, just do it: `liftoff name 2 "Trading"`, `liftoff move <windo
 
 ## Saved workspaces
 
-- `liftoff open trading` starts all its apps in their places on a free workspace, or goes there if it is open. The overview comes up to show it taking its place, and lands on it once it is complete; `--no-focus` leaves the user where they are, `--instant` is for scripts and goes without the overview. `in_front` in the JSON says whether the user ended up there: if not, they chose to stay elsewhere, so leave them. Do this rather than starting apps one by one. `liftoff saved` lists what there is.
+- `liftoff open trading --background` starts all its apps in their places on a free workspace, and leaves the user where they are, in the chat with you. **Use `--background` unless they ask to be taken there** ("open trading", "switch to trading" and "take me to" mean go; "restore", "bring back" and "set up" mean stay). Then say which workspace it is on. Do this rather than starting apps one by one. `liftoff saved` lists what there is.
+- `liftoff open trading` goes there: the overview comes up to show it taking its place, and lands on it once it is complete. `--instant` is for scripts and goes without the overview. `in_front` in the JSON says whether the user ended up there: if not, they chose to stay elsewhere, so leave them.
 - `liftoff save` keeps the workspace in front under its name, `liftoff save 3 --as "Trading"` another. Tell the user what its notes say.
 - To make one from nothing, or change one, write `~/.config/omarchy/liftoff/workspaces/<slug>.json`: `liftoff help save` has the format. Check it with `liftoff open <slug> --dry-run`.
 - Terminals with a coding agent in them (`claude`, `codex`, `omp`, `pi`, `opencode`, `gemini`, `aider`) open on their chat again, or on the last one in the folder where `save` says it cannot tell. For another program, add `~/.config/omarchy/liftoff/tuis.d/<name>.json`: `liftoff help save` has the format.
 - Browser windows are saved with `"url": null`. Ask which site it should be, and fill it in.
+
+## Sessions: every workspace at once
+
+- `liftoff session restore --background` brings back what was open before the last logout, `liftoff session open work --background` a session they saved. The same goes here: `--background` unless they ask to be taken there. `liftoff sessions --json` lists them, `last_session` too.
+- What is open stays open, and workspaces that are open already are left as they are. `--replace` first asks every other window to close: only when the user says so in as many words, and tell them what `stayed_open`.
+- `liftoff session save "Work"` keeps every workspace as it is now. Saving a name again replaces it, so ask first if it is there already.
+- `workspaces[]` in the JSON says what became of each. Report the ones that `failed`, or have a `note`.
 
 ## Tidying up
 

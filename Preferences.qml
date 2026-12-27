@@ -35,7 +35,8 @@ BorderSurface {
         { key: "view", values: ["grid", "strip", "spread"] },
         { key: "swipe", values: ["follow", "snap"] },
         { key: "travel", values: ["short", "medium", "long"] },
-        { key: "names", values: ["show", "hide"] }
+        { key: "names", values: ["show", "hide"] },
+        { key: "onLogin", values: ["ask", "auto", "off"] }
       ]
       Column {
         id: group

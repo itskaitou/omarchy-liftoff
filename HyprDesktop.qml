@@ -123,7 +123,7 @@ Item {
     var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = root.windows()
     for (var i = 0; i < all.length; i++) {
       var t = all[i], o = t.lastIpcObject, ws = o && o.workspace
-      if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id || (building && !building[plain(t.address)])) continue
+      if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id || (building && !building[plain(t.address)] && !filled[ws.id])) continue
       if (o.hidden || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
       if (ids.indexOf(ws.id) === -1) ids.push(ws.id)
       wins.push({
@@ -226,15 +226,18 @@ Item {
   // One that stays after all, and lost its picture meanwhile, may ask for another sooner.
   property var hushed: ({})
   property var leaving: []
-  function part(ids) {
+  function hushAll(ids) {
     var p = Object.assign({}, parting)
     ids.forEach(function(id) { p[id] = true })
     parting = p
     hushed = p
-    leaving = leaving.concat(ids)
-    partNow.restart()
     hushOver.restart()
     partOver.restart()
+  }
+  function part(ids) {
+    hushAll(ids)
+    leaving = leaving.concat(ids)
+    partNow.restart()
   }
   Timer {
     id: partNow
@@ -271,6 +274,34 @@ Item {
     command: [root.command, "saved", "--json"]
     stdout: StdioCollector { onStreamFinished: { try { root.saved = JSON.parse(text).saved.filter(function(s) { return !s.error }) } catch (e) {} } }
   }
+  // Sessions, of several workspaces, and what was open before the last login.
+  property var sessions: []    // { name, slug, workspaces, windows, age }
+  property var last: null      // the same without a name, and whether it is dealt with: restored; fresh: nothing was open since
+  signal sessionKept(string name, bool fine)
+  signal sessionOver(bool fine) // one that was to be opened has been, or could not be
+  Component {
+    id: job
+    Process {
+      id: one
+      property var then: null
+      stdout: StdioCollector { id: said }
+      onExited: function(code) { if (one.then) one.then(code, said.text); one.destroy() }
+    }
+  }
+  function run(args, then) { job.createObject(root, { command: [root.command].concat(args.slice(0, 2), ["--json"], args.slice(2)), then: then || null }).running = true }
+  function loadSessions() {
+    run(["sessions"], function(code, text) { try { var d = JSON.parse(text); root.sessions = d.sessions.filter(function(s) { return !s.error }); root.last = d.last_session } catch (e) {} })
+  }
+  function saveSession(name) { run(["session", "save", "--", name], function(code, text) { if (code) root.complain(text); root.sessionKept(name, code === 0); root.loadSessions() }) }
+  // The command asks the overview to show it, as it does when someone types it.
+  function openSession(slug, replace) { summonSession(["session", "open"].concat(replace ? ["--replace"] : [], ["--", slug])) }
+  function restoreSession(replace, quietly) { summonSession(["session", "restore"].concat(replace ? ["--replace"] : [], quietly ? ["--background"] : [])) }
+  function summonSession(args) { run(args, function(code, text) { root.complain(text); root.sessionOver(code === 0); root.loadSessions() }) }
+  function dismissLast() { if (last) last = Object.assign({}, last, { restored: true }); run(["session", "dismiss"], loadSessions) }
+  function forgetSession(slug) { run(["session", "rm", "--", slug], loadSessions) }
+  function forgetWorkspace(slug) { run(["saved", "rm", "--", slug], loadSaved) }
+  function autosave() { run(["session", "autosave", "--quiet"]) }
+  function bare() { return root.windows().every(function(t) { return !(workspaceOf(t) > 0) }) }
   function saveWorkspace(n, name) {
     if (keeping.running) return
     keeping.ws = n
@@ -289,11 +320,33 @@ Item {
   // is what both sides call this one time.
   signal opened(string token, int ws, string first, bool fine)
   property var building: null // the windows there were before
+  property var filled: ({})   // of a session: the workspaces that are done already
+  signal partly(string token, int was, int ws)
+  property var parts: []
+  function fill(token, was, ws) {
+    if (!building || arriving.token !== token) return
+    parts = parts.concat([{ token: token, was: was, ws: ws }])
+    refresh()
+    if (!partShow.running) partShow.start()
+  }
+  Timer {
+    id: partShow // see openShow
+    interval: 90
+    onTriggered: {
+      var l = root.parts, f = Object.assign({}, root.filled)
+      root.parts = []
+      l.forEach(function(d) { f[d.ws] = true })
+      if (root.building) root.filled = f
+      l.forEach(function(d) { root.partly(d.token, d.was, d.ws) })
+    }
+  }
   property var arriving: null // { token, ws, first }
   function build(token, wait) {
     var had = {}
     windows().forEach(function(t) { had[plain(t.address)] = true })
     building = had
+    filled = {}
+    parts = []
     arriving = { token: token, ws: 0, first: "" }
     openShow.stop()
     openGiveUp.interval = (Math.max(1, Math.min(300, wait || 0)) + 12) * 1000
@@ -322,16 +375,20 @@ Item {
   }
   // `liftoff open`, run by someone or their agent, asks to be shown, in an event of
   // Hyprland's own: { do: "open", "focus", "ready" or "cancel", token, ... }.
-  signal wanted(string what, string token, int ws, string name, real wait)
+  // Of a session too, which has all: [[number, name]], and says "part" for each that is done.
+  signal wanted(string what, string token, int ws, string name, real wait, var all, bool last)
   function hear(text) {
     var d = null
     try { d = JSON.parse(text) } catch (e) {}
     if (!d || !d.do || typeof d.token !== "string") return
-    if (d.do === "ready") built(d.token, Math.round(d.ws) || 0, String(d.first || ""))
+    // Windows are about to be closed from there: no pictures of those.
+    if (d.do === "closing") hushAll(windows().map(function(t) { return String(t.address) }))
+    else if (d.do === "part") fill(d.token, Math.round(d.was) || 0, Math.round(d.ws) || 0)
+    else if (d.do === "ready") built(d.token, Math.round(d.ws) || 0, String(d.first || ""))
     else {
       if (d.do === "cancel" && d.error) note(String(d.error))
       if (d.do === "cancel") unbuilt(d.token)
-      wanted(d.do, d.token, Math.round(d.ws) || 0, String(d.name || ""), Number(d.wait) || 0)
+      wanted(d.do, d.token, Math.round(d.ws) || 0, String(d.name || ""), Number(d.wait) || 0, Array.isArray(d.all) ? d.all : null, d.last === true)
     }
   }
   function answer(token, is) {
@@ -368,7 +425,8 @@ Item {
   function complain(text) {
     var d = null
     try { d = JSON.parse(text) } catch (e) {}
-    var why = !d ? "The liftoff command did not run." : d.error || (d.windows || []).filter(function(w) { return !w.address && w.note }).map(function(w) { return w.window + ": " + w.note }).join("\n")
+    var all = d && (d.workspaces || []).reduce(function(l, w) { return l.concat(w.windows || [], w.note ? [{ window: w.name || "Workspace " + (w.workspace || ""), note: w.note }] : []) }, d.windows || [])
+    var why = !d ? "The liftoff command did not run." : d.error || all.filter(function(w) { return !w.address && w.note }).map(function(w) { return w.window + ": " + w.note }).join("\n")
     if (why) note(why)
   }
   function note(why) {
@@ -460,5 +518,5 @@ Item {
     onPressed: root.toggled()
   }
 
-  Component.onCompleted: { refresh(); rest.start() }
+  Component.onCompleted: { refresh(); rest.start(); loadSessions() }
 }

@@ -43,7 +43,8 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | Two fingers sideways | go along a column at a time, with more workspaces than fit |
 | Double-click a title bar, or `F2` | name the workspace. Enter keeps it, Esc does not |
 | The bookmark on a title bar | save the workspace, to open it again another day |
-| Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and Enter opens it: it takes its place among the others, its windows appear once they are all there, and you land on it. Esc meanwhile, and you stay where you are |
+| Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and so do your sessions. Enter opens it: it takes its place among the others, its windows appear once they are all there, and you land on it. Esc meanwhile, and you stay where you are |
+| **Saved**, bottom right | what you have saved: your last session, your sessions, and single workspaces. Click one to open it |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
@@ -62,7 +63,7 @@ liftoff open trading                   # opens all of it, or goes there if it is
 liftoff saved                          # what you have; `liftoff saved rm trading` forgets one
 ```
 
-`liftoff open` shows you where it goes: the overview comes up, the workspace appears in it, and you land on it. Esc or a click elsewhere, and it is finished without you. `--instant` leaves the overview out, `--no-focus` leaves you where you are. With something fullscreen in front, the overview stays out of the way.
+`liftoff open` shows you where it goes: the overview comes up, the workspace appears in it, and you land on it. Esc or a click elsewhere, and it is finished without you. `--background` leaves you where you are, and shows nothing of it. `--instant` leaves only the overview out. With something fullscreen in front, the overview stays out of the way.
 
 Each is a small file in `~/.config/omarchy/liftoff/workspaces/` that you, or your agent, can edit or write from nothing: `liftoff help save` has the format. A few things to know:
 
@@ -70,6 +71,24 @@ Each is a small file in `~/.config/omarchy/liftoff/workspaces/` that you, or you
 - Terminals open in their folder. An editor comes back with its files, and so do the likes of lazygit and chats with coding agents (below); other commands are not run again.
 - What was in a window, such as unsaved text or a shell's history, is not saved. Nor is anything that looks like a password or a token.
 - Putting windows in their places needs the Hyprland plugin and the dwindle layout.
+
+### Sessions
+
+A session is all your workspaces at once: names, windows, folders and layout.
+
+**After a restart**, open the overview on the empty desktop and click *Restore last session*. Everything takes its place again. Liftoff keeps your last session by itself while you work. *On login* in Preferences says what to do with it: **Ask** offers it, **Auto** brings it back by itself, **Off** does not keep it at all.
+
+**To switch between setups**, open *Saved*, bottom right, and click *Save all*. Give it a name, such as "Work", and it is in the list. Click it to open it beside what is open now; workspaces of it that are open already stay as they are. *Replace*, when you point at it, closes everything else first.
+
+```bash
+liftoff session restore                    # what was open before the last logout
+liftoff session save "Work"                # every workspace, as it is now
+liftoff session open work --background     # you stay where you are
+liftoff session open work --replace        # closes everything else first
+liftoff sessions                           # all of them
+```
+
+Sessions are files as well, in `~/.config/omarchy/liftoff/sessions/`. What is and is not saved of a window is the same as above.
 
 ### Chats in terminals
 
@@ -110,6 +129,7 @@ liftoff swap 2 5                       # names go along
 liftoff compact                        # 1, 4, 7 become 1, 2, 3
 liftoff undo                           # the last swap, compact or apply
 liftoff open trading                   # a saved workspace, windows and all
+liftoff session restore                # all of what was open before the last logout
 ```
 
 Everything takes `--json`. It needs Python 3, and nothing beyond that.
@@ -140,7 +160,7 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 
 ## Make it yours
 
-**Preferences**, bottom right, has three views, following your fingers or snapping open, how far your fingers travel, and window names on or off.
+**Preferences**, bottom right, has three views, following your fingers or snapping open, how far your fingers travel, window names on or off, and what to do with your last session on login.
 
 | Grid | Strip | Spread |
 |---|---|---|
@@ -151,6 +171,7 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 
 - Pictures of your windows stay in memory and are never saved or sent anywhere.
 - Workspace names, and the last 20 you typed, are in `~/.local/state/omarchy/liftoff-workspaces.json`. They last until you log out, like the windows.
+- Your last session, with the apps, folders and window titles in it, is in `~/.local/state/omarchy/liftoff-last-session.json`, for you alone to read. With *On login* on Off it is not kept.
 - A click on a title bar goes to that workspace after a short moment, in case it is half of a double click. A click below it goes at once.
 - It stands by, unseen, so a swipe starts at once. That costs some memory and no CPU, and it steps aside while something is fullscreen.
 - The Hyprland plugin only fits the Hyprland it was built for. After an update it is built again at the next login.

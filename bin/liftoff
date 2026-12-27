@@ -6,6 +6,7 @@ file the overview watches (lib/Names.js has the same rules), so what is named he
 shows there at once, and Hyprland's own workspace names are left alone.
 """
 import contextlib
+import datetime
 import difflib
 import fcntl
 import json
@@ -31,6 +32,8 @@ TIDY = os.path.join(CONFIG, "liftoff-tidy")
 RULES = os.path.join(TIDY, "default.md")
 OLD_RULES = os.path.join(CONFIG, "liftoff-tidy.md")
 SAVED = os.path.join(CONFIG, "liftoff", "workspaces")
+SESSIONS = os.path.join(CONFIG, "liftoff", "sessions")
+LAST = os.path.join(STATE, "liftoff-last-session.json")
 CHATS = os.path.join(CONFIG, "liftoff", "tuis.d")
 LONGEST = 40
 SIDES = {"left": "l", "right": "r", "top": "u", "bottom": "d", "l": "l", "r": "r", "u": "u", "d": "d", "up": "u", "down": "d"}
@@ -72,8 +75,12 @@ Arrange
 
 Save
   liftoff save [ws] [--as "Trading"]      keep its apps, folders and layout
-  liftoff open trading                    all of it again, or go there if it is open
+  liftoff open trading [--background]     all of it again; you go along, or stay put
   liftoff saved [show|rm <name>]          what you have saved
+  liftoff session save "Work"             all workspaces at once
+  liftoff session open work [--replace]   they join what is open, or take its place
+  liftoff session restore                 what was open before the last logout
+  liftoff sessions [show|rm <name>]       the sessions you have
 
 Tidy & Undo
   liftoff tidy context [--template focus] --json   all an agent needs to plan a tidy
@@ -261,7 +268,7 @@ where that can be told, and otherwise on the last one in their folder; save says
   too: while it runs it keeps a file $XDG_RUNTIME_DIR/liftoff/resume/<its pid>, with
   {"cmd": ["my-tui", "--resume", "42"], "cwd": "/home/me/project"}, or only the list. Write it
   anew when the chat changes (to another file, then rename), and remove it at the end.""",
-    "open": """liftoff open <name> [--ws N] [--new] [--no-focus | --instant] [--wait SECONDS] [--dry-run]
+    "open": """liftoff open <name> [--ws N] [--new] [--background | --instant] [--wait SECONDS] [--dry-run]
 
 Opens a saved workspace: starts its apps on a free workspace, puts each where it was, and
 names it. The overview comes up, the workspace takes its place in it, and once all of it is
@@ -270,12 +277,16 @@ a click elsewhere meanwhile, and you stay out of it. The pointer stays.
 
   liftoff open trading
   liftoff open trading --ws 4
+  liftoff open trading --background     you stay where you are
   liftoff open trading --dry-run        the commands it would run
 
-  --new        one more, also if it is open; it is called "Trading 2"
-  --no-focus   you stay where you are, and see nothing of it
-  --instant    without the overview: it is put together out of sight, and then you are there
-  --wait       how long to give a window that is slow to come, 15 seconds unless you say
+  --new         one more, also if it is open; it is called "Trading 2"
+  --background  you stay where you are, and see nothing of it. Also -b, or --no-focus
+  --go          you go there, which is what happens anyway
+  --instant     without the overview: it is put together out of sight, and then you are there
+  --wait        how long to give a window that is slow to come, 15 seconds unless you say
+
+An agent opens in the background, unless it is asked to take someone there.
 
 Places need Liftoff's Hyprland plugin and the dwindle layout. Without them the windows come
 to the workspace all the same, where Hyprland puts them.
@@ -286,6 +297,51 @@ liftoff saved show <name>        what is in it, and its file
 liftoff saved rm <name>          forget it; open windows stay
 
   liftoff saved --json | jq -r '.saved[].slug'""",
+    "session": """liftoff session save "<name>" [--force] [--dry-run]
+liftoff session open <name> [--replace] [--background | --instant] [--wait SECONDS] [--dry-run]
+liftoff session restore                 the same, for what was open before the last logout
+liftoff session dismiss                 the overview need not offer that again until the next login
+liftoff sessions                        all of them, and the last one
+liftoff session show|rm <name>
+
+A session is every workspace at once: their names and numbers, and on each what `liftoff save`
+keeps of one. Saving the same name again replaces it.
+
+  liftoff session save "Work"
+  liftoff session open work               its workspaces take their places, and you land on one
+  liftoff session open work --background  you stay where you are
+
+What is open stays open. Workspaces of the session that are open already are left as they are,
+and the rest get the number they had, or the next free one.
+
+  --replace     first asks every other window to close, as × in the overview does: one with
+                something unsaved can ask you, and stay. The terminal this runs in stays too.
+  --background  you stay where you are, and see nothing of it. Also -b, or --no-focus
+  --go          you go there, which is what happens anyway
+  --instant     without the overview
+  --wait        how long to give a window that is slow to come, 15 seconds unless you say
+
+The last session is kept by the overview, a few seconds after something changes, in
+""" + LAST.replace(HOME, "~") + """. "On login" in its preferences says
+whether it is offered, comes back by itself, or is not kept at all.
+
+Sessions are in """ + SESSIONS.replace(HOME, "~") + """/<slug>.json:
+
+  {
+    "name": "Work",
+    "active_workspace": 1,
+    "workspaces": [
+      {"id": 1, "monitor": "eDP-1", "slot": 1, "name": "Code",
+       "layout": {"kind": "terminal", "cwd": "~/Projects/bot"}, "floating": []}
+    ]
+  }
+
+  layout, floating  as in `liftoff help save`
+  slot              1 to 10 on its monitor; without that monitor it goes to the one in use
+
+JSON of open and restore: action (opened or focused), workspace, in_front, stayed_open[],
+workspaces[] with workspace, action (opened, none, failed or skipped), windows[]
+JSON of sessions: last_session or null, sessions[] with name, slug, workspaces, windows, age""",
     "tidy": """liftoff tidy context [--template NAME] [--json]   the desktop, your rules and the plan format
 liftoff tidy templates                            ways to arrange things, yours and three to start with
 liftoff tidy rules [NAME]                         your rules, or a template
@@ -315,7 +371,7 @@ ALIASES = {
     "close": "toggle", "show": "toggle", "context": "tidy", "rules": "tidy", "revert": "undo", "rm-name": "name", "unname": "name",
     "clear-name": "name",
     "launch": "open", "restore": "open", "load": "open", "summon": "open", "store": "save", "bookmark": "save", "ls-saved": "saved", "list-saved": "saved",
-    "rm-saved": "saved", "templates": "tidy", "modes": "tidy", "template": "tidy",
+    "rm-saved": "saved", "templates": "tidy", "modes": "tidy", "template": "tidy", "sessions": "session",
 }
 # What else some of those stand for.
 MORE = {"context": ["context"], "rules": ["rules"], "templates": ["templates"], "modes": ["templates"], "template": ["templates"], "rm-saved": ["rm"],
@@ -508,10 +564,10 @@ def write_names(desk, names):
 
 
 @contextlib.contextmanager
-def alone(what="cli"):
-    """One liftoff at a time changes things."""
+def alone(what="cli", wait=True):
+    """One liftoff at a time changes things. Without wait it is BlockingIOError if another does."""
     with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"liftoff-{what}-{os.getuid()}.lock"), "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 
@@ -1438,9 +1494,9 @@ def every(saved):
     return [w for leaf in [*leaves(saved.get("layout")), *(saved.get("floating") or [])] for w in (leaf, *(leaf.get("tabs") or []))]
 
 
-def capture(desk, ws, before=()):
+def capture(desk, ws, before=(), table=None):
     """The layout and the floating windows of a workspace, and what to say about them."""
-    table = processes()
+    table = table or processes()
     kids = children(table)
     pids = [c["pid"] for c in desk.windows.values()]
     here = {a: c for a, c in desk.windows.items() if c["workspace"]["id"] == ws}
@@ -1480,10 +1536,12 @@ def say_window(w):
     return os.path.basename((shlex.split(run) if isinstance(run, str) else run)[0]) if run else (w.get("class") or "?") + " (no command)"
 
 
-def check_saved(d, stem):
-    """What a file says, made whole, or what is wrong with it: these are written by hand too."""
+def check_saved(d, stem, inside=""):
+    """What a file says, made whole, or what is wrong with it: these are written by hand too.
+    inside: where in the file this workspace is, in one with several."""
     def bad(where, what):
-        raise Oops(f"{stem}.json: {where} {what}. `liftoff help save` has the format.")
+        where = inside.rstrip(".") if inside and where == "it" else inside + where
+        raise Oops(f"{stem}.json: {where} {what}. `liftoff help {'session' if inside else 'save'}` has the format.")
 
     def window(w, where):
         if not isinstance(w, dict):
@@ -1535,8 +1593,8 @@ def check_saved(d, stem):
     return out
 
 
-def saved_path(s):
-    return os.path.join(SAVED, s + ".json")
+def saved_path(s, at=SAVED):
+    return os.path.join(at, s + ".json")
 
 
 def load_saved(stem):
@@ -1549,9 +1607,9 @@ def load_saved(stem):
         raise Oops(f"Could not read {saved_path(stem)}: {e.strerror}") from None
 
 
-def saved_stems():
+def saved_stems(at=SAVED):
     try:
-        return sorted(f[:-5] for f in os.listdir(SAVED) if f.endswith(".json") and not f.startswith("."))
+        return sorted(f[:-5] for f in os.listdir(at) if f.endswith(".json") and not f.startswith("."))
     except OSError:
         return []
 
@@ -1572,21 +1630,40 @@ def saved_list(names):
     return out
 
 
-def find_saved(spec):
-    """Its file, by name, whole or in part."""
-    stems, low = saved_stems(), clean(spec).lower()
+def find_saved(spec, at=SAVED):
+    """Its file, by name, whole or in part. The same goes for sessions, which have a folder of their own."""
+    stems, low = saved_stems(at), clean(spec).lower()
+    what, lists, makes = ("session", "liftoff sessions", 'liftoff session save "Work"') if at == SESSIONS else ("workspace", "liftoff saved", "liftoff save")
     if not low:
-        raise Oops("Which one? `liftoff saved` lists them.", 2)
+        raise Oops(f"Which one? `{lists}` lists them.", 2)
     name = {}
     for s in stems:
-        name[s] = clean(read(saved_path(s)).get("name")).lower() or s
+        name[s] = clean(read(saved_path(s, at)).get("name")).lower() or s
     found = [s for s in stems if name[s] == low] or [s for s in stems if s in (low, slug(spec))] or [s for s in stems if low in name[s] or low in s]
     if len(found) == 1:
         return found[0]
     if found:
-        raise Oops(f"\"{clean(spec)}\" fits more than one saved workspace: " + ", ".join(found))
+        raise Oops(f"\"{clean(spec)}\" fits more than one saved {what}: " + ", ".join(found))
     near = difflib.get_close_matches(slug(spec), stems, 1, 0.5)
-    raise Oops(f"No saved workspace is called \"{clean(spec)}\"." + (f" Did you mean {near[0]}?" if near else "") + (" There are: " + ", ".join(stems) if stems else " `liftoff save` makes one."))
+    if at == SAVED and slug(spec) in saved_stems(SESSIONS):
+        raise Oops(f"\"{clean(spec)}\" is a session, of several workspaces: liftoff session open {slug(spec)}")
+    raise Oops(f"No saved {what} is called \"{clean(spec)}\"." + (f" Did you mean {near[0]}?" if near else "") + (" There are: " + ", ".join(stems) if stems else f" `{makes}` makes one."))
+
+
+def fill_in(windows, had):
+    """Addresses of browser windows that were filled in by hand stay. had: the windows as saved before."""
+    given = [w for w in had if w["kind"] == "browser" and w.get("url")]
+    for w in windows:
+        again = next((g for g in given if g.get("app") == w.get("app")), None) if w["kind"] == "browser" else None
+        if again:
+            w["url"] = again["url"]
+            given.remove(again)
+    n = len([w for w in windows if w["kind"] == "browser" and not w["url"]])
+    return [f"{'A browser window opens' if n == 1 else 'Browser windows open'} empty. Fill in \"url\" in the file to go straight to a site."] if n else []
+
+
+def now_text():
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
 def do_save(args, o):
@@ -1609,16 +1686,8 @@ def do_save(args, o):
         with contextlib.suppress(Oops):
             had = [w for w in every(check_saved(old, stem)) if w.get("url")] if old else []
         layout, floating, notes = capture(desk, ws, [w["url"] for w in had if w["kind"] == "webapp"])
-        data = {"name": name, "slug": stem, "version": 1, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "layout": layout, "floating": floating}
-        given = [w for w in had if w["kind"] == "browser"]
-        for w in every(data):
-            again = next((g for g in given if g.get("app") == w.get("app")), None) if w["kind"] == "browser" else None
-            if again:
-                w["url"] = again["url"]
-                given.remove(again)
-        blank = [w for w in every(data) if w["kind"] == "browser" and not w["url"]]
-        if blank:
-            notes.append(f"{'A browser window opens' if len(blank) == 1 else 'Browser windows open'} empty. Fill in \"url\" in the file to go straight to a site.")
+        data = {"name": name, "slug": stem, "version": 1, "saved_at": now_text(), "layout": layout, "floating": floating}
+        notes += fill_in(every(data), had)
         if not o["dry-run"]:
             write(path, data)
             if not called and o["as"] is not None:
@@ -1771,7 +1840,7 @@ class Overview:
             self.rest += more
         return None
 
-    def lift(self, do, ws, name, wait=0):
+    def lift(self, do, ws, name, wait=0, **more):
         """Whether it comes up for this."""
         self.link = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
@@ -1779,7 +1848,7 @@ class Overview:
         except OSError:
             self.link = None
             return False
-        self.tell(do=do, ws=ws, name=name, wait=wait)
+        self.tell(do=do, ws=ws, name=name, wait=wait, **more)
         said = self.hear(0.4, "coming", "no")
         if not said:
             self.tell(do="cancel")  # should it have been about to
@@ -1799,80 +1868,63 @@ class Opening:
     """Windows on their way to a workspace, and to their places there. All of that happens out of
     sight. A workspace that is in front already is put together on another one, which then takes its number."""
 
-    def __init__(self, desk, saved, ws, name, focus):
+    def __init__(self, desk, saved, ws, name, focus, avoid=()):
         self.desk, self.saved, self.ws, self.name, self.focus = desk, saved, ws, name, focus
         self.guide, self.front = None, False  # who takes the user there, and whether they are there now
         self.windows = every(saved)
         self.before = set(desk.windows)
-        self.key = f"{os.getpid()}-{int(time.time())}"
+        self.key, self.peers, self.base = f"{os.getpid()}-{int(time.time())}", [self], 0  # those under way with it
+        self.avoid, self.waiting = set(avoid), []
         self.at, self.trouble = {}, {}  # which of the windows -> its address, or what was wrong
         self.owner = desk.owner(ws)
         self.on = self.spare(desk) if ws in desk.active.values() else ws
-        self.shown = self.placed = False
-        self.rules = [c for c in dict.fromkeys(classes(w) for w in self.windows if not (w["kind"] == "terminal" and w.get("app") in OWN)) if c]
+        self.shown = self.placed = self.done = False
+        self.error = None
+        self.classes = [c for c in dict.fromkeys(classes(w) for w in self.windows if not (w["kind"] == "terminal" and w.get("app") in OWN)) if c]
 
     def spare(self, desk):
         """A number nothing uses, of the same ten if there is one: others stand out in the bar."""
         ten = (self.ws - 1) // 10 * 10
-        return next(n for n in (*range(ten + 1, ten + 11), *range(9000, 9999)) if n not in desk.exist and n != self.ws)
-
-    def rule(self, on):
-        """A program that runs already opens its window itself, wherever the user is. While we wait for one,
-        windows of its class go to the workspace, do not come forward, and are drawn though nobody sees them."""
-        lua = ""
-        for i, c in enumerate(self.rules):
-            for name, does in (("open", f'workspace = "{self.on} silent", no_initial_focus = true'), ("calm", "focus_on_activate = false, render_unfocused = true")):
-                lua += f'hl.window_rule({{ name = "liftoff-{name}-{i}", ' + (f'enabled = true, match = {{ class = {lua_text(c)} }}, {does}' if on else "enabled = false") + " }) "
-        return lua
+        return next(n for n in (*range(ten + 1, ten + 11), *range(9000, 9999)) if n not in desk.exist and n != self.ws and n not in self.avoid)
 
     def start(self):
-        going = [starting(w) for w in self.windows]
-        if self.rules:
-            # Hyprland ends them itself, should this command not live to do it.
-            late = int((float(self.wait) * (len(going) + 1) + PATIENCE) * 1000)
-            dispatch(f'function() liftoff_opening = "{self.key}" {self.rule(True)}'
-                     f'hl.timer(function() if liftoff_opening == "{self.key}" then {self.rule(False)}end end, {{ timeout = {late}, type = "oneshot" }}) end')
-        for i, (args, at, note) in enumerate(going):
+        """Starts them all. Those that could be are waited for."""
+        for i, w in enumerate(self.windows):
+            args, at, note = starting(w)
             if note:
                 self.trouble[i] = note
             if args:
                 # By Hyprland, so that it is no child of this command, and has none of what is set in the shell here.
-                line = f"cd {shlex.quote(at)}; exec env LIFTOFF_OPEN={self.key}.{i} {shlex.join(args)}"
+                line = f"cd {shlex.quote(at)}; exec env LIFTOFF_OPEN={self.key}.{self.base + i} {shlex.join(args)}"
                 dispatch(f'hl.dsp.exec_cmd({lua_text(line)}, {{ workspace = "{self.on} silent" }})')
-        return [i for i, g in enumerate(going) if g[0]]
+                self.waiting.append(i)
 
     def run(self, wait):
-        self.wait = wait
-        try:
-            self.follow(self.start(), wait)
-        finally:
-            if self.rules:
-                dispatch(f'function() if liftoff_opening == "{self.key}" then liftoff_opening = nil {self.rule(False)}end end')
-            if self.at and not self.shown:  # something went wrong: what did come is not left behind
-                self.reveal()
+        together([self], wait)
 
-    def whose(self, address, waiting):
+    def whose(self, address):
         """Which of those still to come this new window is: it was started by us, or it has the right class,
-        as with a browser that was running and only opened one more."""
+        as with a browser that was running and only opened one more. None if it is not of this workspace."""
         c = self.desk.windows[address]
         try:
             with open(f"/proc/{c['pid']}/environ", "rb") as f:
                 m = re.search(rf"(?:^|\0)LIFTOFF_OPEN={self.key}\.(\d+)\0".encode(), f.read())
         except OSError:
             m = None
-        if m and int(m[1]) in waiting:
-            return int(m[1])
-        alike = [i for i in waiting if re.fullmatch(classes(self.windows[i]) or "", c["class"])]
-        return next((i for i in alike if self.windows[i].get("title") == c["title"]), alike[0] if alike else None)
+        for p in self.peers if m else ():
+            if int(m[1]) - p.base in p.waiting:
+                return int(m[1]) - p.base if p is self else None
+        alike = [(p, i) for p in self.peers for i in p.waiting if re.fullmatch(classes(p.windows[i]) or "", c["class"])]
+        p, i = next(((p, i) for p, i in alike if p.windows[i].get("title") == c["title"]), alike[0] if alike else (None, None))
+        return i if p is self else None
 
-    def follow(self, waiting, wait):
-        """Until all are there, or nothing has come for a while."""
-        waiting, began = list(waiting), time.monotonic()
+    def follow(self, wait):
+        """Until all are there, or nothing has come for a while. It yields whenever it has to wait."""
+        waiting, began = self.waiting, time.monotonic()
         last, settled = began, True
         while waiting:
-            self.desk.look()
-            for a in [a for a in self.desk.windows if a not in self.before and a not in self.at.values()]:
-                i = self.whose(a, waiting)
+            for a in [a for a in self.desk.windows if a not in self.before and not any(a in p.at.values() for p in self.peers)]:
+                i = self.whose(a)
                 if i is None:
                     continue
                 self.at[i] = a
@@ -1884,18 +1936,18 @@ class Opening:
                 last, settled = time.monotonic(), False
             now = time.monotonic()
             if waiting and self.at and not self.shown and now - began > PATIENCE and now - last > 1:
-                self.finish()  # what is there need not wait for a slow one
+                yield from self.finish()  # what is there need not wait for a slow one
                 settled = True
             elif waiting and self.shown and not settled and now - last > 0.3:
                 self.arrange()
                 settled = True
             if now - last > wait:
                 break
-            time.sleep(0.03)
+            yield
         for i in waiting:
             self.trouble[i] = f"It did not open within {wait:g} seconds."
         if self.at:
-            self.finish()
+            yield from self.finish()
 
     def finish(self):
         """Everything in its place, and then to be seen, once."""
@@ -1904,7 +1956,9 @@ class Opening:
             self.home()
         self.placed = self.arrange()
         if not self.shown:
-            time.sleep(PAINT)
+            until = time.monotonic() + PAINT
+            while time.monotonic() < until:
+                yield
             self.reveal()
         self.group()  # tabs that came late
         self.desk.look()
@@ -1918,7 +1972,7 @@ class Opening:
             if self.owner and now.exist[self.on] != self.owner:
                 dispatch(still(f'hl.dispatch(hl.dsp.workspace.move({{ workspace = "{self.on}", monitor = "{self.owner}" }})) '))
             have = read_names(now)
-            if self.on == self.ws and not have.get(self.ws):
+            if self.name and self.on == self.ws and not have.get(self.ws):
                 write_names(now, {**have, self.ws: self.name})
 
     def reveal(self):
@@ -1963,7 +2017,7 @@ class Opening:
             self.front = go
             now = Desk()
             have = read_names(now)
-            if self.ws in now.exist and not have.get(self.ws):
+            if self.name and self.ws in now.exist and not have.get(self.ws):
                 write_names(now, {**have, self.ws: self.name})
 
     def rect(self, a):
@@ -2071,6 +2125,56 @@ class Opening:
             self.desk.look()
 
 
+def together(openings, wait, seen=lambda: None):
+    """Puts workspaces together, all at once. seen: called after every step."""
+    lead, base, rules = openings[0], 0, {}
+    for o in openings:
+        o.key, o.peers, o.base = lead.key, openings, base
+        base += len(o.windows)
+        for c in o.classes:
+            rules.setdefault(c, o.on)  # one of the same class for another of them is moved there when it comes
+
+    def rule(on):
+        """A program that runs already opens its window itself, wherever the user is. While we wait for one,
+        windows of its class go to the workspace, do not come forward, and are drawn though nobody sees them."""
+        lua = ""
+        for i, (c, ws) in enumerate(rules.items()):
+            for name, does in (("open", f'workspace = "{ws} silent", no_initial_focus = true'), ("calm", "focus_on_activate = false, render_unfocused = true")):
+                lua += f'hl.window_rule({{ name = "liftoff-{name}-{i}", ' + (f'enabled = true, match = {{ class = {lua_text(c)} }}, {does}' if on else "enabled = false") + " }) "
+        return lua
+    try:
+        if rules:
+            # Hyprland ends them itself, should this command not live to do it.
+            late = int((float(wait) * (base + 1) + PATIENCE) * 1000)
+            dispatch(f'function() liftoff_opening = "{lead.key}" {rule(True)}'
+                     f'hl.timer(function() if liftoff_opening == "{lead.key}" then {rule(False)}end end, {{ timeout = {late}, type = "oneshot" }}) end')
+        for o in openings:
+            o.start()
+        steps = {id(o): (o, o.follow(wait)) for o in openings}
+        while steps:
+            lead.desk.look()
+            for k, (o, step) in list(steps.items()):
+                try:
+                    next(step)
+                except StopIteration:
+                    del steps[k]
+                except Oops as e:
+                    if len(openings) == 1:
+                        raise
+                    o.error = str(e)  # the others need not suffer
+                    del steps[k]
+                o.done = k not in steps
+            seen()
+            if steps:
+                time.sleep(0.03)
+    finally:
+        if rules:
+            dispatch(f'function() if liftoff_opening == "{lead.key}" then liftoff_opening = nil {rule(False)}end end')
+        for o in openings:
+            if o.at and not o.shown:  # something went wrong: what did come is not left behind
+                o.reveal()
+
+
 def room_for(desk, names, wanted):
     """A workspace with nothing on it: the one asked for, the one in front, or the next free one of its monitor."""
     used = {c["workspace"]["id"] for c in desk.windows.values()}
@@ -2089,15 +2193,24 @@ def room_for(desk, names, wanted):
     return free[0]
 
 
-def do_open(args, o):
-    if not args:
-        raise Oops("Open which one? `liftoff saved` lists them. (The overview: liftoff toggle)", 2)
+def settle_options(o):
+    """How long to wait for a window; and one word for the two there are for staying where you are."""
+    o["no-focus"] = o["no-focus"] or o["background"]
+    if o["go"] and o["no-focus"]:
+        raise Oops("--go or --background, not both.", 2)
     try:
         wait = float(o["wait"] or 15)
         if not 0 < wait <= 300:
             raise ValueError
     except ValueError:
         raise Oops("--wait takes seconds, up to 300.", 2) from None
+    return wait
+
+
+def do_open(args, o):
+    if not args:
+        raise Oops("Open which one? `liftoff saved` lists them. (The overview: liftoff toggle)", 2)
+    wait = settle_options(o)
     saved = load_saved(find_saved(" ".join(args)))
     windows, name = every(saved), saved["name"]
     # The overview that asked for this knows already, and goes there itself.
@@ -2167,6 +2280,476 @@ def do_open(args, o):
             print("  The tiles are where Hyprland put them: their places need the Hyprland plugin and the dwindle layout.")
     if not mine:
         raise Failed
+
+
+# ---- sessions
+#
+# Several workspaces in one file: all that is open, by a name of its own, or what was there before
+# the last logout, which is kept without asking. Each workspace in it is as in a file of its own.
+
+def occupied(desk):
+    return sorted({c["workspace"]["id"] for c in desk.windows.values() if c["workspace"]["id"] < 9000})
+
+
+def capture_all(desk, names, before):
+    """Every workspace with something on it. before: how they were saved earlier, for the addresses in that."""
+    table, spaces, notes = processes(), [], []
+    urls = [w["url"] for s in before for w in every(s) if w["kind"] == "webapp" and w.get("url")]
+    for n in occupied(desk):
+        name = names.get(n)
+        layout, floating, said = capture(desk, n, urls, table)
+        space = {"id": n, "monitor": desk.exist.get(n), "slot": (n - 1) % 10 + 1, "name": name, "layout": layout, "floating": floating}
+        had = next((s for s in before if (s.get("name") == name if name else not s.get("name") and s.get("id") == n)), None)
+        said += fill_in(every(space), every(had) if had else [])
+        notes += [s for s in said if s not in notes]
+        spaces.append(space)
+    return spaces, notes
+
+
+def saved_before(*sessions):
+    """The workspaces in these, and those saved one by one, as far as they make sense."""
+    out = []
+    for s in sessions:
+        with contextlib.suppress(Oops):
+            out += check_session(s, "session")["workspaces"] if s else []
+    for s in saved_stems():
+        with contextlib.suppress(Oops):
+            out.append(load_saved(s))
+    return out
+
+
+def check_session(d, stem):
+    def bad(where, what):
+        raise Oops(f"{stem}.json: {where} {what}. `liftoff help session` has the format.")
+    if not isinstance(d, dict):
+        bad("it", "should be an object")
+    spaces, out = d.get("workspaces"), []
+    if not isinstance(spaces, list) or not spaces:
+        bad("workspaces", "should be a list, with at least one in it")
+    for i, s in enumerate(spaces):
+        s, name = check_saved(s, stem, f"workspaces[{i}]."), check_name(s.get("name"))
+        for k, most in (("id", 8999), ("slot", 10)):
+            if s.get(k) is not None and (not isinstance(s[k], int) or isinstance(s[k], bool) or not 0 < s[k] <= most):
+                bad(f"workspaces[{i}].{k}", "is a number, from 1")
+        n = s.get("id") or s.get("slot") or i + 1
+        out.append({**s, "name": name or None, "id": n, "slot": s.get("slot") or (n - 1) % 10 + 1, "monitor": s["monitor"] if isinstance(s.get("monitor"), str) else None})
+    return {**d, "name": check_name(d.get("name")) or stem, "slug": stem, "workspaces": out}
+
+
+def load_session(stem):
+    path = saved_path(stem, SESSIONS)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return check_session(json.load(f), stem)
+    except ValueError as e:
+        raise Oops(f"{path} is not JSON: {e}") from None
+    except OSError as e:
+        raise Oops(f"Could not read {path}: {e.strerror}") from None
+
+
+def last_session(sig):
+    """What was open before this login: (the session or None, whether that is dealt with, whether
+    nothing has been open since)."""
+    d = read(LAST)
+    cur = d.get("current") if isinstance(d.get("current"), dict) else {}
+    fresh = cur.get("instance") != sig
+    was = cur if fresh and cur.get("workspaces") else d.get("previous")
+    try:
+        was = check_session({**was, "name": "Last session"}, "liftoff-last-session") if was else None
+    except (Oops, TypeError):
+        was = None
+    return was, bool(was) and d.get("restored_instance") == sig, fresh
+
+
+def turn_over(d, sig):
+    """At a new login what was there becomes the previous one, unless that was nothing."""
+    cur = d.get("current") if isinstance(d.get("current"), dict) else {}
+    if cur.get("instance") != sig:
+        d = {**d, "previous": cur if cur.get("workspaces") else d.get("previous"), "current": None}
+    return {"version": 1, "current": d.get("current"), "previous": d.get("previous"), "restored_instance": d.get("restored_instance")}
+
+
+def deal_with_last(sig):
+    with alone("last"):
+        write(LAST, {**turn_over(read(LAST), sig), "restored_instance": sig})
+
+
+def old(saved_at):
+    """How many seconds ago, or None."""
+    try:
+        return max(0, int(time.time() - datetime.datetime.strptime(saved_at, "%Y-%m-%dT%H:%M:%S%z").timestamp()))
+    except (TypeError, ValueError):
+        return None
+
+
+def ago(s):
+    return "" if s is None else "just now" if s < 90 else f"{s // 60} min ago" if s < 5400 else f"{round(s / 3600)} h ago" if s < 129600 else f"{round(s / 86400)} days ago"
+
+
+def many(n, what):
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
+def summary(s):
+    return {"workspaces": len(s["workspaces"]), "windows": sum(len(every(w)) for w in s["workspaces"]), "names": [w["name"] for w in s["workspaces"]], "saved_at": s.get("saved_at"), "age": old(s.get("saved_at"))}
+
+
+def session_list():
+    out = []
+    for s in saved_stems(SESSIONS):
+        path = saved_path(s, SESSIONS)
+        try:
+            d = load_session(s)
+            out.append({"name": d["name"], "slug": s, **summary(d), "path": path})
+        except Oops as e:
+            out.append({"name": s, "slug": s, "workspaces": 0, "windows": 0, "names": [], "saved_at": None, "age": None, "path": path, "error": str(e)})
+    return out
+
+
+def called(space):
+    return space["name"] or f"Workspace {space['id']}"
+
+
+def session_save(args, o):
+    name = check_name(" ".join(args))
+    if not name:
+        raise Oops('Under which name? liftoff session save "Work"', 2)
+    stem = slug(name)
+    path = saved_path(stem, SESSIONS)
+    with alone():
+        desk = Desk()
+        was = read(path)
+        if was and clean(was.get("name") or name).lower() != name.lower() and not o["force"]:
+            raise Oops(f"\"{name}\" would take the place of \"{clean(was['name'])}\", both are {stem}.json. Use another name, or --force.")
+        spaces, notes = capture_all(desk, read_names(desk), saved_before(was, read(LAST).get("current")))
+        if not spaces:
+            raise Oops("There are no windows to save.")
+        data = {"name": name, "slug": stem, "version": 1, "saved_at": now_text(), "active_workspace": desk.current, "workspaces": spaces}
+        if not o["dry-run"]:
+            write(path, data)
+    if o["json"]:
+        show({"ok": True, "action": "updated" if was else "created", "dry_run": o["dry-run"], "path": path, "notes": notes, "session": data})
+        return
+    print(f"{'Would save' if o['dry-run'] else 'Saved again,' if was else 'Saved'} {name}: {many(len(spaces), 'workspace')}, in {tilde(path)}")
+    print("\n".join([f"  {called(s)}: " + short(", ".join(say_window(w) for w in every(s)), 90) for s in spaces] + notes + ([] if o["dry-run"] else [f"Next time: liftoff session open {stem}"])))
+
+
+def session_autosave(args, o):
+    """What is open now, for after the next login. It says nothing, and does nothing while there is nothing
+    or a workspace is being put together."""
+    few(args, 0, "session")
+    saved = False
+    with contextlib.suppress(BlockingIOError, *([Oops] if o["quiet"] else [])), alone("open", wait=False), alone("last"):
+        desk, d = Desk(), read(LAST)
+        if occupied(desk):
+            turned = turn_over(d, desk.session)
+            was = turned["current"] or {}
+            spaces, _ = capture_all(desk, read_names(desk), saved_before(was or turned["previous"]))
+            now = {"instance": desk.session, "saved_at": now_text(), "active_workspace": desk.current, "workspaces": spaces}
+            if {**was, "saved_at": 0} != {**now, "saved_at": 0} or (old(was.get("saved_at")) or 0) > 300:
+                write(LAST, {**turned, "current": now})
+                saved = True
+    if o["json"]:
+        show({"ok": True, "saved": saved})
+
+
+def session_list_all(args, o):
+    few(args, 0, "session")
+    was, dealt, fresh = None, False, False
+    with contextlib.suppress(Oops):  # the files are there without Hyprland too
+        was, dealt, fresh = last_session(session())
+    found = session_list()
+    if o["json"]:
+        show({"path": SESSIONS, "last_session": {**summary(was), "restored": dealt, "fresh": fresh} if was else None, "sessions": found})
+        return
+    if was:
+        s = summary(was)
+        print(f"Last session  {ago(s['age'])}\n    {many(s['workspaces'], 'workspace')}: " + short(", ".join(called(w) for w in was["workspaces"]), 90) + "\n    liftoff session restore")
+    for s in found:
+        print(s["name"] + (f"  ({s['slug']})" if s["slug"] != s["name"].lower() else ""))
+        print("    " + (s["error"] if s.get("error") else f"{many(s['workspaces'], 'workspace')}: " + short(", ".join(n or "no name" for n in s["names"]), 90)))
+    if not found:
+        print('No saved sessions yet. Save all that is open: liftoff session save "Work"')
+
+
+def is_last(spec):
+    return clean(spec).lower() in ("last", "last session", "previous") and slug(spec) not in saved_stems(SESSIONS)
+
+
+def session_show(args, o):
+    if not args:
+        raise Oops("Which one? liftoff session show work", 2)
+    if is_last(" ".join(args)):
+        d, path = last_session(session())[0], LAST
+        if not d:
+            raise Oops("There is no last session.")
+    else:
+        stem = find_saved(" ".join(args), SESSIONS)
+        d, path = load_session(stem), saved_path(stem, SESSIONS)
+    if o["json"]:
+        show({"path": path, "session": d})
+        return
+    print(d["name"], tilde(path))
+    for s in d["workspaces"]:
+        print(f"  {called(s)}", *("    " + say_window(w) for w in every(s)), sep="\n")
+
+
+def session_rm(args, o):
+    if not args:
+        raise Oops("Which one? liftoff session rm work", 2)
+    stem = find_saved(" ".join(args), SESSIONS)
+    path = saved_path(stem, SESSIONS)
+    name = clean(read(path).get("name")) or stem
+    os.unlink(path)
+    if o["json"]:
+        show({"ok": True, "action": "removed", "name": name, "slug": stem, "path": path})
+    else:
+        print(f"Forgot {name}. Windows that are open stay.")
+
+
+def session_dismiss(args, o):
+    few(args, 0, "session")
+    deal_with_last(session())
+    show({"ok": True}) if o["json"] else print("The overview will not offer it again until the next login. `liftoff session restore` still can.")
+
+
+def session_open(args, o):
+    if not args:
+        raise Oops("Open which one? `liftoff sessions` lists them.", 2)
+    if is_last(" ".join(args)):
+        return session_restore([], o)
+    wait = settle_options(o)
+    open_session(load_session(find_saved(" ".join(args), SESSIONS)), o, wait)
+
+
+def session_restore(args, o):
+    few(args, 0, "session")
+    wait, sig = settle_options(o), session()
+    was, _, fresh = last_session(sig)
+    if not was:
+        raise Oops("There is no last session to restore. The overview keeps one while it runs, to be had after the next login.\n`liftoff sessions` lists those you saved.")
+    # Right after a login the plugin that puts tiles in their places may still be on its way.
+    until = time.monotonic() + (5 if fresh and os.path.exists(os.path.join(os.environ.get("XDG_DATA_HOME") or HOME + "/.local/share", "liftoff", "load.sh")) else 0)
+    while time.monotonic() < until and "Plugin liftoff " not in hypr("plugin", "list"):
+        time.sleep(0.2)
+    open_session(was, o, wait, sig)
+
+
+def own_windows(desk):
+    """The terminal this runs in, which had better stay."""
+    table, p, line = processes(), os.getpid(), set()
+    while p > 1 and p in table and p not in line:
+        line.add(p)
+        p = table[p][0]
+    return {a for a, c in desk.windows.items() if c["pid"] in line}
+
+
+def alike(windows):
+    """What it takes for two workspaces without a name to be the same one."""
+    return sorted((w["kind"], w.get("class") or "", (w.get("cwd") if w["kind"] == "terminal" else w.get("url")) or "") for w in windows)
+
+
+def seats(desk, names, session_, gone=()):
+    """Where each of its workspaces goes: [{space, ws, open, monitor}]. One that is open already, by its
+    name or by what is on it, stays where it is. The others get the number they had if that is free, or
+    else the next free one of their monitor. ws is None if there is none. gone: windows not to count."""
+    front = next((m["name"] for m in desk.monitors if m["focused"]), desk.monitors[0]["name"])
+    first_of = {m: (max(n, 1) - 1) // 10 * 10 for m, n in desk.active.items()}
+    windows = {a: c for a, c in desk.windows.items() if a not in gone}
+    used, table = {c["workspace"]["id"] for c in windows.values()}, None
+    names = {n: v for n, v in names.items() if n in used or n not in {desk.windows[a]["workspace"]["id"] for a in gone}}
+    out, taken = [], set()
+    for s in session_["workspaces"]:
+        n = next((n for n, v in sorted(names.items()) if s["name"] and v.lower() == s["name"].lower() and n not in taken), None)
+        there = n in used
+        if not n and not s["name"]:
+            table = table or processes()
+            n = next((n for n in sorted(used - taken - set(names)) if n < 9000 and alike(every(dict(zip(("layout", "floating"), capture(desk, n, (), table))))) == alike(every(s))), None)
+            there = n is not None
+        if n:
+            taken.add(n)
+        out.append({"space": s, "ws": n, "open": there, "monitor": desk.exist.get(n) if n else s["monitor"] if s["monitor"] in first_of else front})
+    free = lambda n, m: n not in used and n not in taken and not names.get(n) and desk.exist.get(n, m) == m
+    for again in (False, True):  # first those who can have their own number
+        for e in out:
+            if e["ws"]:
+                continue
+            ten = first_of[e["monitor"]]
+            e["ws"] = next((n for n in (range(ten + 1, ten + 11) if again else [ten + e["space"]["slot"]]) if free(n, e["monitor"])), None)
+            if e["ws"]:
+                taken.add(e["ws"])
+    return out
+
+
+def make_room(desk, asked):
+    """Asks windows to close, as the overview does, and gives them a moment. Those with something unsaved may stay."""
+    Overview().tell(do="closing")  # a picture taken of one that is closing is the end of the shell
+    time.sleep(0.08)
+    dispatch("function() " + "".join(f'hl.dispatch(hl.dsp.window.close({{ window = "address:{a}" }})) ' for a in asked) + "end")
+    until = time.monotonic() + 4
+    while time.monotonic() < until and any(a in desk.windows for a in asked):
+        time.sleep(0.05)
+        desk.look()
+    with alone():
+        now = Desk()
+        names = read_names(now)
+        full = {c["workspace"]["id"] for c in now.windows.values()}
+        write_names(now, {n: v for n, v in names.items() if n in full})
+    return now
+
+
+def go_there(ws, first=None):
+    desk = Desk()
+    front = next((m["name"] for m in desk.monitors if m["focused"]), None)
+    owner = desk.exist.get(ws) or desk.owner(ws)
+    lua = f'hl.dispatch(hl.dsp.focus({{ monitor = "{owner}" }})) ' if owner and owner != front else ""
+    lua += f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) '
+    if first in desk.windows:
+        lua += f'hl.dispatch(hl.dsp.focus({{ window = "address:{first}" }})) '
+    dispatch(still(lua))
+
+
+def in_event(spaces):
+    """[[number, name]] for an event, which Hyprland cuts off at 1024 characters."""
+    for most in (LONGEST, 24, 12, 4, 0):
+        out = [[n, (name or "")[:most]] for n, name in spaces]
+        if len(json.dumps(out)) < 700:
+            break
+    return out
+
+
+def open_session(saved, o, wait, sig=None):
+    """sig: it is the last session, and once it is back that is dealt with."""
+    stay = o["no-focus"]
+    with alone("open"):
+        with alone():
+            desk = Desk()
+            names = read_names(desk)
+        closing = sorted(set(desk.windows) - own_windows(desk)) if o["replace"] else []
+        plan_ = seats(desk, names, saved, closing)
+        if o["dry-run"]:
+            if o["json"]:
+                show({"ok": True, "action": "open", "dry_run": True, "name": saved["name"], "slug": saved["slug"], "closes": [{"address": a, "class": desk.windows[a]["class"], "title": desk.windows[a]["title"]} for a in closing],
+                      "workspaces": [{"name": e["space"]["name"], "workspace": e["ws"], "action": "none" if e["open"] else "open" if e["ws"] else "skip",
+                                      "windows": [{"window": say_window(w), "run": run, "cwd": at, "note": note} for w in every(e["space"]) for run, at, note in [starting(w)]]} for e in plan_]})
+                return
+            print(f"Would open {saved['name']}:" if any(not e["open"] for e in plan_) else f"All of {saved['name']} is open already.")
+            if closing:
+                print(f"  First {many(len(closing), 'window')} would be asked to close:", *("    " + desk.say(a) for a in closing), sep="\n")
+            for e in plan_:
+                print(f"  {called(e['space'])}: " + (f"open already, on {e['ws']}" if e["open"] else f"on {e['ws']}" if e["ws"] else "no room, all ten numbers there are in use"))
+                if not e["open"] and e["ws"]:
+                    for w in every(e["space"]):
+                        run, _, note = starting(w)
+                        print(f"    {say_window(w)}", *([f"        {shlex.join(run)}"] if run else []), *([f"        {note}"] if note else []), sep="\n")
+            return
+
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # and still tidy up
+        if closing:
+            desk = make_room(desk, closing)
+            plan_ = seats(desk, read_names(desk), saved)
+        stayed = [a for a in closing if a in desk.windows]
+        seated = [e for e in plan_ if e["ws"]]
+        # Where to land: on what was in front then.
+        main = next((e for e in seated if e["space"]["id"] == saved.get("active_workspace")), seated[0] if seated else None)
+        if not main:
+            raise Oops("There is no room for it: all ten workspaces are in use.")
+        new, avoid = [e for e in seated if not e["open"]], {e["ws"] for e in seated}
+        for e in new:
+            e["opening"] = Opening(desk, e["space"], e["ws"], e["space"]["name"], False, avoid)
+            avoid.add(e["opening"].on)
+        front = next((m["name"] for m in desk.monitors if m["focused"]), None)
+        shown = [e for e in new if e["monitor"] == front]
+        guide, landed = None, False
+        if not stay and not o["instant"]:
+            guide, up = Overview(), False
+            if shown:
+                lead = main if main in shown else shown[0]
+                up = guide.lift("open", lead["ws"], "" if sig else saved["name"], wait, last=bool(sig), all=in_event([(e["ws"], e["space"]["name"]) for e in shown]))
+            elif not new and main["monitor"] == front and main["ws"] != desk.current:
+                up = guide.lift("focus", main["ws"], main["space"]["name"] or "")
+            guide = guide if up else None
+        told, arrived = set(), [False]
+
+        def spot():
+            """The one to land on: what was in front, or the first that came if nothing did there."""
+            e = main if main["open"] or main["opening"].at else next((e for e in new if e["opening"].at), None)
+            return (None, None) if not e else (e["ws"], None) if e["open"] else (e["opening"].ws, next((a for _, a in sorted(e["opening"].at.items()) if a in desk.windows), None))
+
+        def seen():
+            nonlocal landed
+            for e in new:
+                if e["opening"].shown and id(e) not in told:
+                    told.add(id(e))
+                    if guide:  # it fills up there while the others are still under way
+                        guide.tell(do="part", ws=e["opening"].ws, was=e["ws"])
+            if arrived[0] or stay or not all(e["opening"].shown or e["opening"].done for e in new):
+                return
+            ws, first = spot()
+            if ws:
+                arrived[0] = True
+                landed = guide.ready(ws, first) if guide else None
+                if landed is None:
+                    go_there(ws, first)
+                    landed = True
+        try:
+            if new:
+                together([e["opening"] for e in new], wait, seen)
+            elif guide:
+                arrived[0], landed = True, guide.landed()
+            elif not stay:
+                arrived[0], landed = True, True
+                go_there(main["ws"])
+        finally:
+            if guide and not arrived[0]:
+                guide.tell(do="cancel")
+        now = Desk()
+
+    came = [e for e in new if any(a in now.windows for a in e["opening"].at.values())]
+    ok = bool(came) or not new
+    if sig and ok:
+        deal_with_last(sig)
+    where = lambda e: e["opening"].ws if e in new else e["ws"]
+    if o["json"]:
+        show({"ok": ok, "action": "opened" if new else "focused", "dry_run": False, "name": saved["name"], "slug": saved["slug"], "workspace": where(main), "in_front": landed is True,
+              "stayed_open": [{"address": a, "class": now.windows[a]["class"], "title": now.windows[a]["title"]} for a in stayed if a in now.windows],
+              "workspaces": [{"name": e["space"]["name"], "workspace": where(e), "action": "none" if e["open"] else "skipped" if not e["ws"] else "opened" if e in came else "failed", "arranged": e["opening"].placed if e in new else None,
+                              "note": e["opening"].error if e in new else None if e["ws"] else "All ten workspaces there are in use.",
+                              "windows": [{"window": say_window(w), "address": e["opening"].at.get(i), "note": e["opening"].trouble.get(i)} for i, w in enumerate(e["opening"].windows)] if e in new else []} for e in plan_]})
+    else:
+        print(f"Opened {saved['name']}: {len(came)} of {many(len(new), 'workspace')}." if len(came) < len(new) else f"Opened {saved['name']}." if new else f"All of {saved['name']} is open already.")
+        for e in plan_:
+            print(f"  {called(e['space'])}: " + (f"was open already, on {e['ws']}" if e["open"] else f"on {where(e)}" if e in came else "nothing of it opened" if e["ws"] else "left out, all ten workspaces there are in use"))
+            if e in new:
+                for i, why in sorted(e["opening"].trouble.items()):
+                    print(f"    {say_window(e['opening'].windows[i])}: {why}")
+                if e["opening"].error:
+                    print("    " + e["opening"].error)
+        for a in stayed:
+            if a in now.windows:
+                print("  Still open, it may be asking something: " + now.say(a))
+        if any(e in came and not e["opening"].placed for e in new):
+            print("  The tiles are where Hyprland put them: their places need the Hyprland plugin and the dwindle layout.")
+    if not ok:
+        raise Failed
+
+
+def do_session(args, o):
+    what = args.pop(0).lower() if args else "list"
+    what = {"ls": "list", "remove": "rm", "delete": "rm", "load": "open", "launch": "open", "switch": "open"}.get(what, what)
+    if what not in SESSION:
+        near = difflib.get_close_matches(what, SESSION, 1, 0.6)
+        raise Oops(f"There is no `liftoff session {what}`." + (f" Did you mean `liftoff session {near[0]}`?" if near else " To open one: liftoff session open " + slug(what)) + "\nRun: liftoff help session", 2)
+    does, takes = SESSION[what]
+    for k in OPTIONS["session"]:
+        if o[k] and k not in takes:
+            raise Oops(f"`liftoff session {what}` has no --{k}.\nRun: liftoff help session", 2)
+    does(args, o)
+
+
+OPENING = ("replace", "background", "no-focus", "go", "instant", "wait", "dry-run")
+SESSION = {"save": (session_save, ("force", "dry-run")), "open": (session_open, OPENING), "restore": (session_restore, OPENING), "list": (session_list_all, ()),
+           "show": (session_show, ()), "rm": (session_rm, ()), "dismiss": (session_dismiss, ()), "autosave": (session_autosave, ("quiet",))}
 
 
 # ---- tidying
@@ -2315,11 +2898,12 @@ def do_help(args, o):
 
 
 COMMANDS = {"help": do_help, "state": do_state, "name": do_name, "move": do_move, "swap": do_swap, "focus": do_focus, "compact": do_compact,
-            "save": do_save, "open": do_open, "saved": do_saved, "apply": do_apply, "undo": do_undo, "tidy": do_tidy, "toggle": do_toggle}
+            "save": do_save, "open": do_open, "saved": do_saved, "apply": do_apply, "undo": do_undo, "tidy": do_tidy, "toggle": do_toggle, "session": do_session}
 # Which options each takes; True for one with a value.
 OPTIONS = {"name": {"clear": 0, "current": 0, "batch": 0, "stdin": 0, "dry-run": 0}, "move": {"beside": 1, "side": 1, "dry-run": 0}, "swap": {"dry-run": 0},
            "compact": {"monitor": 1, "dry-run": 0}, "apply": {"dry-run": 0}, "undo": {"dry-run": 0}, "tidy": {"template": 1},
-           "save": {"as": 1, "force": 0, "dry-run": 0}, "open": {"ws": 1, "new": 0, "no-focus": 0, "instant": 0, "wait": 1, "dry-run": 0}}
+           "save": {"as": 1, "force": 0, "dry-run": 0}, "open": {"ws": 1, "new": 0, "background": 0, "no-focus": 0, "go": 0, "instant": 0, "wait": 1, "dry-run": 0},
+           "session": {"replace": 0, "background": 0, "no-focus": 0, "go": 0, "instant": 0, "wait": 1, "force": 0, "quiet": 0, "dry-run": 0}}
 
 
 def few(args, most, name, least=0):
@@ -2364,6 +2948,8 @@ def parse(argv):
             o["json"] = True
         elif a == "-n" and "dry-run" in known:
             o["dry-run"] = True
+        elif a == "-b" and "background" in known:
+            o["background"] = True
         elif a.startswith("--") and key in known and bool(eq) <= bool(known[key]):
             if known[key] and not eq:
                 if not argv:

@@ -37,6 +37,9 @@ Item {
   property string pressed: ""
   property var held: null       // the window being dragged
   property bool prefsOpen: false
+  property bool savedOpen: false
+  readonly property bool cardOpen: prefsOpen || savedOpen
+  function cardShut() { prefsOpen = false; savedOpen = false }
 
   property var raw: ({})
   property var disp: ({})
@@ -69,6 +72,7 @@ Item {
       property string swipe: "follow"
       property string travel: "medium"
       property string names: "show"
+      property string onLogin: "ask"
     }
   }
   // Hand-edited values that mean nothing fall back to the default.
@@ -76,7 +80,8 @@ Item {
     view: ["grid", "strip", "spread"].indexOf(stored.view) !== -1 ? stored.view : "grid",
     swipe: stored.swipe === "snap" ? "snap" : "follow",
     travel: Motion.TRAVEL[stored.travel] ? stored.travel : "medium",
-    names: stored.names === "hide" ? "hide" : "show"
+    names: stored.names === "hide" ? "hide" : "show",
+    onLogin: ["ask", "auto", "off"].indexOf(stored.onLogin) !== -1 ? stored.onLogin : "ask"
   })
   function choose(key, value) {
     if (key === "view") rebase(function() { stored.view = value; look = cur; pan = middle(cur); panStop() })
@@ -115,6 +120,7 @@ Item {
     peopled = had
     called = d.names
     calledAt = Date.now()
+    keepSession()
     if (desktop) desktop.sweep()
   }
   function saveNames() {
@@ -145,13 +151,16 @@ Item {
   Timer { id: countAgain; interval: 250; onTriggered: if (root.desktop) root.desktop.sweep() }
   function number(ws) { return Commons.I18n.formatNumber((ws - 1) % 10 + 1) }
   // One that is being opened is called that already.
-  function named(ws) { return bloom && bloom.ws === ws && bloom.made ? bloom.name : called[ws] || "" }
+  function named(ws) {
+    var m = bloom && bloom.made ? kin(ws) : null, name = called[ws] || ""
+    return m && name.indexOf(m.name) !== 0 ? m.name : name // a long one may come shortened
+  }
 
   // Typing one, right in the title bar. Enter or a click elsewhere keeps it, Esc does not.
   property int editing: 0
   property string draft: ""
   function edit(ws) {
-    if (!ws || target !== 1 || held || swiping || dropped || swapped || prefsOpen || prefs.view === "spread" || ids.indexOf(ws) === -1 || blooming(ws)) return
+    if (!ws || target !== 1 || held || swiping || dropped || swapped || cardOpen || prefs.view === "spread" || ids.indexOf(ws) === -1 || blooming(ws)) return
     if (editing) editDone(true)
     reveal(ws)
     draft = named(ws)
@@ -190,20 +199,58 @@ Item {
   }
   Timer { id: keptOver; onTriggered: root.kept = null }
   // While fingers or a click are opening it there is better to do than reading files.
-  Timer { id: savedSoon; interval: 350; onTriggered: if (root.desktop) root.desktop.loadSaved() }
+  Timer { id: savedSoon; interval: 350; onTriggered: root.loadShelf() }
+  function loadShelf() { savedSoon.stop(); if (desktop) { desktop.loadSaved(); desktop.loadSessions() } }
+  onSessionsChanged: savedChanged()
   onSavedChanged: if (query && summon < 0 && !found()) summon = summons.length ? 0 : -1
+
+  // ---- sessions: all workspaces at once
+  // The command has them, and asks us to show what it opens, see wanted().
+  readonly property var sessions: desktop && desktop.sessions || []
+  readonly property var last: desktop && desktop.last || null // what was open before the last login
+  property var asking: null    // { name, last, left }: asked for, and nothing to be seen of it yet
+  function summonSession(s, replace) {
+    if (!s || target !== 1 || held || dropped || swapped || bloom || asking) return
+    editDone(true)
+    cardShut()
+    query = ""; summon = -1; ring = false
+    asking = { name: s.name, last: s.kind === "last", left: false }
+    if (asking.last) desktop.restoreSession(replace === true, false)
+    else desktop.openSession(s.slug, replace === true)
+  }
+  function sessionOver(fine) {
+    var a = asking
+    asking = null
+    if (a && fine && !a.left && target === 1 && !bloom && !summoned) leave() // all of it was here
+  }
+  // Kept a while after things changed, so that what closes on the way out is not what is kept.
+  function keepSession() { if (prefs.onLogin !== "off") keepLater.restart() }
+  Timer { id: keepLater; interval: 4000; onTriggered: if (root.prefs.onLogin !== "off") root.desktop.autosave() }
+  // On an empty desktop it is offered, or comes back by itself: once, right after the login.
+  readonly property bool offers: prefs.onLogin !== "off" && last !== null && !last.restored && snap !== null && wins.length === 0 && query === "" && !cardOpen && !bloom && !asking && !summoned
+  property bool cameBack: false
+  onLastChanged: if (last && !cameBack) { cameBack = true; comeBack.restart() }
+  Timer {
+    id: comeBack
+    interval: 1500
+    onTriggered: if (root.prefs.onLogin === "auto" && root.last && !root.last.restored && root.last.fresh && root.desktop.bare()) root.desktop.restoreSession(false, true)
+  }
 
   // Saved ones that are not open turn up in the search, below what is.
   property int summon: -1      // which of those the keyboard is at
   readonly property var summons: {
     if (query === "") return []
     var open = Object.keys(called).map(function(k) { return called[k].toLowerCase() })
-    return saved.filter(function(s) { var n = s.name.toLowerCase(); return n.indexOf(query) !== -1 && open.indexOf(n) === -1 }).slice(0, 3)
+    var fits = function(s) { return s.name.toLowerCase().indexOf(query) !== -1 }
+    return saved.filter(function(s) { return fits(s) && open.indexOf(s.name.toLowerCase()) === -1 }).slice(0, 3)
+      .concat(sessions.map(function(s) { return Object.assign({ kind: "session" }, s) }).concat(last ? [Object.assign({}, last, { kind: "last", name: strings.t("session.last") })] : []).filter(fits).slice(0, 3))
   }
   function found() { return wins.some(hit) || ids.some(meant) }
   function summonOne(s) {
-    if (!s || target !== 1 || held || dropped || swapped || bloom) return
+    if (s && s.kind) { summonSession(s); return }
+    if (!s || target !== 1 || held || dropped || swapped || bloom || asking) return
     editDone(true)
+    cardShut()
     // Where you are will do, if there is nothing here.
     var n = cur === snap.cur && !on(cur).length && !named(cur) ? cur : nextFree(), token = "o" + Date.now()
     if (!desktop.openSaved(s.slug, n, token)) return
@@ -219,14 +266,25 @@ Item {
   //
   // summoned is where we are to land, bloom the workspace as it is shown:
   // { token, ws, name, made: it is being opened, lifted: we came up for it, grown: it has
-  //   its place, ready, landing, fading }
+  //   its place, ready, landing, fading, last,
+  //   all: [{ ws, name, fresh, ready, at }], for a session those of it, or just the one,
+  //   gone: those that fade }
   property var summoned: null // { token, name, made, ws: once it can be gone to, first, tries, at }
   property var bloom: null
   property real unveil: 1     // its windows, once there are pictures of them
-  // The one all this is about, for as long as it is.
-  readonly property int spot: bloom && bloom.grown && !bloom.fading && (summoned || bloom.landing) && (prefs.view !== "spread" || bloom.ready) ? bloom.ws : 0
-  property int lit: 0          // the last of those
-  onSpotChanged: { if (spot) lit = spot; tick.start() }
+  function kin(ws) { for (var i = 0; bloom && i < bloom.all.length; i++) if (bloom.all[i].ws === ws) return bloom.all[i]; return null }
+  // Those of a session each fill up on their own.
+  property var veils: ({})
+  function veil(ws) { return !kin(ws) ? 1 : bloom.all.length === 1 ? unveil : 1 - Math.pow(1 - (veils[ws] || 0), 3) }
+  function pictured(ws) { for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === ws && !t.ready) return false } return true }
+  // The ones all this is about, for as long as it is.
+  readonly property var spots: bloom && bloom.grown && !bloom.fading && (summoned || bloom.landing) && (prefs.view !== "spread" || bloom.ready) ? bloom.all.map(function(m) { return m.ws }) : []
+  readonly property int spot: spots.length ? bloom.ws : 0
+  property var lits: []        // the last of those
+  function lit(ws) { return lits.indexOf(ws) !== -1 }
+  onSpotsChanged: { if (spots.length) lits = spots; tick.start() }
+  property var glows: []       // and the ones with an outline, also while that fades
+  onBloomChanged: if (bloom && bloom.grown) { var l = bloom.all.map(function(m) { return m.ws }); if (l.join() !== glows.join()) glows = l }
   // Springs, see step(): how far the others have stepped back, and how much of it is
   // there and how large. All of it goes with p, so that the desktop itself never shows any.
   property var hush: ({ x: 0, v: 0 })
@@ -248,13 +306,29 @@ Item {
     if (a !== hush) hush = a
     if (b !== petal) petal = b
     if (c !== swell) swell = c
+    if (bloom && bloom.made && bloom.all.length > 1) {
+      var next = null
+      bloom.all.forEach(function(m) {
+        var x = veils[m.ws] || 0
+        if (!(m.ready || bloom.ready) || x >= 1) return
+        busy = true
+        if (!pictured(m.ws) && Date.now() - (m.at || 0) < 500) return
+        next = next || Object.assign({}, veils)
+        next[m.ws] = still ? 1 : Math.min(1, x + dt / 0.22)
+      })
+      if (next) veils = next
+    }
     return busy
   }
-  function blooming(ws) { return bloom !== null && bloom.made && !bloom.ready && bloom.ws === ws }
+  function blooming(ws) { var m = kin(ws); return m !== null && bloom.made && !bloom.ready && !m.ready }
   function bloomed(change) { if (bloom) bloom = Object.assign({}, bloom, change) }
-  function sprout(token, ws, name, made, lifted) {
+  function sprout(token, ws, name, made, lifted, all, last) {
     witherOver.stop(); goBack.stop(); unveiling.stop()
-    bloom = { token: token, ws: ws, name: name, made: made, lifted: lifted, grown: false, ready: !made, landing: false, fading: false }
+    veils = {}
+    bloom = {
+      all: (all || [[ws, name]]).map(function(a) { return { ws: Math.round(a[0]), name: String(a[1] || ""), fresh: false, ready: !made, at: 0 } }), last: last === true, gone: [],
+      token: token, ws: ws, name: name, made: made, lifted: lifted, grown: false, ready: !made, landing: false, fading: false
+    }
     summoned = { token: token, name: name, made: made, ws: made ? 0 : ws, first: "", tries: 0, at: 0 }
     unveil = made ? 0 : 1
     query = ""; summon = -1; ring = false
@@ -262,50 +336,64 @@ Item {
     if (!made) descend.restart()
   }
   // `liftoff open` asks for it.
-  function wanted(what, token, ws, name, wait) {
+  function wanted(what, token, ws, name, wait, all, last) {
     if (what === "cancel") { if (bloom && bloom.token === token) wither(); return }
+    var a = asking
+    asking = null
+    // You asked for it here, and left before it came: it is finished without you.
+    if (a && a.left && what === "open") { desktop.answer(token, "coming"); desktop.build(token, wait); return }
     var up = target === 1, there = what === "focus"
     if (!(ws > 0) || swiping || (!shown && desktop.fullscreen) || desktop.elsewhere(ws) || (!there && what !== "open") || !begin()) { desktop.answer(token, "no"); return }
     desktop.answer(token, "coming")
     editDone(true)
-    prefsOpen = false
+    cardShut()
     if (!there) desktop.build(token, wait)
-    sprout(token, ws, name, !there, !up)
+    sprout(token, ws, name, !there, !up, all, last)
     if (!up) { aim(1); openW = 23 } // nobody's hand is waiting for this one
   }
   // It has its place from the start, and that is where the way up leads: one movement.
   function plant() {
-    var ws = bloom.ws, fresh = ids.indexOf(ws) === -1, up = p > 0.02
+    var ws = bloom.ws, up = p > 0.02, fresh = bloom.all.filter(function(m) { return ids.indexOf(m.ws) === -1 }).map(function(m) { return m.ws })
     var change = function() {
       snap = withBloom(Object.assign({}, snap, { ids: ids.slice() }))
       if (prefs.view === "strip") look = ws
       if (!up) { pan = middle(ws); panStop() } // on the desktop nothing shows of that
     }
-    bloomed({ grown: true })
-    petal = { x: fresh ? 0 : 1, v: 0 }
-    swell = { x: fresh ? 0.94 : 1, v: 0 }
+    bloomed({ grown: true, all: bloom.all.map(function(m) { return Object.assign({}, m, { fresh: fresh.indexOf(m.ws) !== -1 }) }) })
+    petal = { x: fresh.length ? 0 : 1, v: 0 }
+    swell = { x: fresh.length ? 0.94 : 1, v: 0 }
     if (!up) { change(); compose(); return }
-    // Where the + was, if it comes after all others.
-    var d = disp.plus, w = snap.area.w, from = {}
-    if (fresh && prefs.view === "grid" && d && d.o && ws > ids[ids.length - 1]) from["p" + ws] = { x: d.x, y: d.y, k: d.nw / w, nw: w, nh: snap.area.h, o: 0.01 }
+    // Where the + was, if they come after all others.
+    var d = disp.plus, w = snap.area.w, from = {}, end = ids[ids.length - 1]
+    if (prefs.view === "grid" && d && d.o) fresh.forEach(function(n) { if (n > end) from["p" + n] = { x: d.x, y: d.y, k: d.nw / w, nw: w, nh: snap.area.h, o: 0.01 } })
     rebase(change, from)
     reveal(ws)
     slowly(18)
   }
+  // One after the other, if there are several.
+  function petalOf(m) {
+    var n = bloom.all.length
+    return !m.fresh ? 1 : n === 1 ? petal.x : Math.max(0, Math.min(1, petal.x * 1.6 - 0.6 * bloom.all.indexOf(m) / (n - 1)))
+  }
   function slowly(pace) { for (var k in off) { off[k].pace = pace; off[k].calm = true } }
   function shrunk(r) { var z = 0.8; return { x: r.x + r.nw * r.k * (1 - z) / 2, y: r.y + r.nh * r.k * (1 - z) / 2, k: r.k * z, nw: r.nw, nh: r.nh, o: 0 } }
   function withBloom(s) {
-    if (bloom && bloom.grown && !bloom.fading && s.ids.indexOf(bloom.ws) === -1) { s.ids.push(bloom.ws); s.ids.sort(function(a, b) { return a - b }) }
+    if (bloom && bloom.grown && !bloom.fading) bloom.all.forEach(function(m) { if (s.ids.indexOf(m.ws) === -1) s.ids.push(m.ws) })
+    s.ids.sort(function(a, b) { return a - b })
     return s
   }
   // It did not work out, or it is not coming.
   function wither() {
-    var ws = bloom.ws, back = bloom.lifted && summoned !== null
+    var back = bloom.lifted && summoned !== null
     summoned = null
     descend.stop(); unveiling.stop()
-    if (shown && snap && bloom.grown && ids.indexOf(ws) !== -1 && ws !== cur && !on(ws).length) {
-      if (look === ws) rebase(function() { look = cur })
-      rebase(function() { bloomed({ fading: true }) })
+    var gone = shown && snap && bloom.grown ? bloom.all.map(function(m) { return m.ws }).filter(function(n) { return ids.indexOf(n) !== -1 && n !== cur && !on(n).length }) : []
+    if (gone.length) {
+      if (gone.indexOf(look) !== -1) rebase(function() { look = cur })
+      var v = {}
+      bloom.all.forEach(function(m) { v[m.ws] = gone.indexOf(m.ws) === -1 ? 1 : 0 })
+      veils = v
+      rebase(function() { bloomed({ fading: true, gone: gone }) })
       witherOver.restart()
     } else {
       rebase(function() { bloom = null })
@@ -321,23 +409,38 @@ Item {
       if (!b || !b.fading) return
       if (!root.shown || !root.snap) { root.bloom = null; root.unveil = 1; return }
       root.unveil = 1
-      root.rebase(function() { root.bloom = null; root.snap = Object.assign({}, root.snap, { ids: root.ids.filter(function(n) { return n !== b.ws }) }) })
+      root.rebase(function() { root.bloom = null; root.snap = Object.assign({}, root.snap, { ids: root.ids.filter(function(n) { return b.gone.indexOf(n) === -1 }) }) })
     }
   }
   Timer { id: goBack; interval: 420; onTriggered: if (root.target === 1 && !root.held && !root.bloom && !root.ring && !root.query) root.leave() }
 
+  // One workspace of a session is done.
+  function filled(token, was, ws) {
+    if (!bloom || bloom.token !== token) return
+    bloomed({ ws: bloom.ws === was ? ws : bloom.ws, all: bloom.all.map(function(m) { return m.ws === was ? Object.assign({}, m, { ws: ws, ready: true, at: Date.now() }) : m }) })
+    follow()
+    tick.start()
+  }
   // It is all there, or it never will be.
   function arrived(token, ws, first, fine) {
     var b = bloom && bloom.token === token ? bloom : null, s = summoned && summoned.token === token ? summoned : null
     if (!fine) { if (b) wither(); return }
     desktop.answer(token, s ? "here" : "stayed")
-    if (b) bloomed({ ws: ws, ready: true })
+    if (b && b.all.length === 1) bloomed({ ws: ws, ready: true, all: [Object.assign({}, b.all[0], { ws: ws })] })
+    else if (b) bloomed({ ws: ws, ready: true })
     if (!s) unveil = 1
     if (!shown || !snap) { if (b) bloom = null; return }
     var from = {}
     if (!b && ids.indexOf(ws) === -1) from["p" + ws] = cellOf(ws)
     follow(from)
     if (!s) { if (b) bloom = null; return }
+    // Those of which nothing came.
+    var none = b && b.all.length > 1 ? b.all.map(function(m) { return m.ws }).filter(function(n) { return n !== cur && n !== ws && !on(n).length }) : []
+    if (none.length) rebase(function() {
+      bloomed({ all: bloom.all.filter(function(m) { return none.indexOf(m.ws) === -1 }) })
+      if (bloom.all.length === 1) unveil = veils[bloom.all[0].ws] || 0
+      snap = Object.assign({}, snap, { ids: ids.filter(function(n) { return none.indexOf(n) === -1 }) })
+    })
     s.ws = ws; s.first = first
     descend.restart()
   }
@@ -349,19 +452,20 @@ Item {
       var s = root.summoned, b = root.bloom
       if (!s || !s.ws || !b) { stop(); return }
       // With something in hand it can wait.
-      if (root.swiping || root.held || root.dropped || root.swapped || root.editing || root.prefsOpen) return
+      if (root.swiping || root.held || root.dropped || root.swapped || root.editing || root.cardOpen) return
       if (!s.at) {
         if (!b.grown || root.p < 0.985) return
         // Pictures first, and it is in its place, but not at any price.
         var o = root.off["p" + s.ws], ready = !o || (Math.abs(o.x) < 3 && Math.abs(o.y) < 3 && Math.abs(o.k) < 0.003)
-        for (var i = 0; i < thumbs.count && ready; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === s.ws && !t.ready) ready = false }
+        ready = ready && root.pictured(s.ws) && b.all.every(function(m) { return root.pictured(m.ws) })
         if (!ready && s.tries++ < 28) return
         // And all of it to be seen: we never go down into something half there.
-        if (root.unveil < 1) { if (!unveiling.running) unveiling.restart(); return }
+        if (b.all.length > 1 && b.made) { if (b.all.some(function(m) { return !(root.veils[m.ws] >= 1) })) { tick.start(); return } }
+        else if (root.unveil < 1) { if (!unveiling.running) unveiling.restart(); return }
         s.at = Date.now()
         return
       }
-      if (Date.now() - s.at < (s.made ? 200 : 260)) return
+      if (Date.now() - s.at < (b.all.length > 1 ? 380 : s.made ? 200 : 260)) return
       stop()
       root.touchdown(s)
     }
@@ -451,9 +555,12 @@ Item {
     function onToggled() { root.toggle() }
     function onKept(ws, fine) { if (root.kept && root.kept.ws === ws) { root.kept = fine ? { ws: ws, done: true } : null; keptOver.interval = 1300; keptOver.restart() } }
     function onOpened(token, ws, first, fine) { root.arrived(token, ws, first, fine) }
-    function onWanted(what, token, ws, name, wait) { root.wanted(what, token, ws, name, wait) }
+    function onWanted(what, token, ws, name, wait, all, last) { root.wanted(what, token, ws, name, wait, all, last) }
+    function onPartly(token, was, ws) { root.filled(token, was, ws) }
+    function onSessionOver(fine) { root.sessionOver(fine) }
+    function onSessionKept(name, fine) { savedCard.kept(name, fine) }
     function onCounted(used, there, at) { root.counted(used, there, at) }
-    function onRested() { root.prepare() }
+    function onRested() { root.prepare(); root.keepSession() }
     function onWent(n) { root.went(n) }
     function onCloseKey() { root.closeOne() }
     function onMoveKey(slot) { root.sendOne(slot) }
@@ -491,7 +598,7 @@ Item {
     if (x < pan || x + R.w > pan + R.view) { panStop(); rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
   }
   function scroll(dx, dy, fingers) {
-    if (!wide || target !== 1 || swiping || prefsOpen || editing) return
+    if (!wide || target !== 1 || swiping || cardOpen || editing) return
     var R = gridOf(), by = -(Math.abs(dx) >= Math.abs(dy) ? dx : dy), now = Date.now()
     if (!by || !R.max) return
     if (!fingers) {
@@ -561,8 +668,8 @@ Item {
     var q = risen ? out["p" + risen] : null
     // Towards you by a few px, whatever its size.
     if (q) nearer(out, risen, 1 + 7 / Math.max(120, q.nw * q.k), 2)
-    if (bloom && bloom.grown && !bloom.fading && out["p" + bloom.ws]) nearer(out, bloom.ws, 1 + (swell.x - 1) * Math.max(0, Math.min(1, at)), 0).o *= petal.x
-    if (bloom && bloom.fading && out["p" + bloom.ws]) out["p" + bloom.ws] = shrunk(out["p" + bloom.ws])
+    if (bloom && bloom.grown && !bloom.fading) bloom.all.forEach(function(m) { if (out["p" + m.ws]) nearer(out, m.ws, 1 + (swell.x - 1) * Math.max(0, Math.min(1, at)), 0).o *= petalOf(m) })
+    if (bloom && bloom.fading) bloom.gone.forEach(function(n) { if (out["p" + n]) out["p" + n] = shrunk(out["p" + n]) })
     part(out)
     return out
   }
@@ -798,7 +905,7 @@ Item {
     if (bloom && bloom.ready) bloom = null
     snap = withBloom(s); cur = s.cur; look = s.cur
     pan = middle(cur); panStop()
-    editing = 0; saving = false; toKeep = 0; kept = null; summon = -1; tapped = 0; query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
+    editing = 0; saving = false; toKeep = 0; kept = null; summon = -1; tapped = 0; query = ""; ring = false; cardShut(); asking = null; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
     superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
     sel = favourite(cur)
@@ -836,7 +943,7 @@ Item {
     down()
     if (bloom && (bloom.ready || bloom.fading)) bloom = null
     flung = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null
-    held = null; dropped = null; prefsOpen = false
+    held = null; dropped = null; cardShut()
     if (desktop) desktop.watching = false
     prepare()
     if (!standby) { snap = null; disp = {}; raw = {}; off = {} }
@@ -848,6 +955,7 @@ Item {
       // Of one that is not all there yet we say so when it is.
       if (summoned && summoned.ws && !(bloom && bloom.landing)) desktop.answer(summoned.token, "stayed")
       summoned = null
+      if (asking) asking = Object.assign({}, asking, { left: true })
     }
     // Letting go of a slow swipe settles gently; 2 is a brisk drag, 4 a flick, and a
     // key press (no speed at all) wants to be there.
@@ -873,7 +981,7 @@ Item {
   function leave(speed) {
     editDone(true)
     cancelDrag()
-    query = ""; ring = false; prefsOpen = false
+    query = ""; ring = false; cardShut()
     if (look !== cur) rebase(function() { look = cur })
     aim(0, speed)
     if (snap && Object.keys(sent).length) {
@@ -923,7 +1031,7 @@ Item {
     // Switch underneath straight away, so the desktop is ready when we land.
     send({ ws: ws, id: id || "", from: snap.cur, tries: 0 })
     rebase(function() { cur = ws; look = ws; if (id) sel = id })
-    query = ""; ring = false; prefsOpen = false
+    query = ""; ring = false; cardShut()
     land(pace)
   }
   // Any number, also one with nothing on it: that one grows out of the rail.
@@ -1103,7 +1211,8 @@ Item {
     query = text
     summon = -1
     if (!text) return
-    if (savedSoon.running) { savedSoon.stop(); desktop.loadSaved() }
+    savedOpen = false
+    if (savedSoon.running) loadShelf()
     if (!found()) { if (summons.length) summon = 0; return }
     var w = win(sel)
     if (!(ring && w && hit(w))) { w = win(favourite(ids.filter(meant)[0])); for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
@@ -1125,13 +1234,13 @@ Item {
     if (k === Qt.Key_Meta || k === Qt.Key_Super_L || k === Qt.Key_Super_R) { superDown = true; return }
     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) { event.accepted = false; return }
     if (k === Qt.Key_Escape) {
-      if (prefsOpen) prefsOpen = false
+      if (cardOpen) cardShut()
       else if (held && held.moved) cancelDrag()
       else if (query) query = ""
       else leave()
       return
     }
-    if (target !== 1 || held || summoned) return
+    if (target !== 1 || held || summoned || asking) return
     if ((k === Qt.Key_Return || k === Qt.Key_Enter) && summon >= 0) summonOne(summons[summon])
     else if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look); else { var by = ids.filter(meant)[0]; if (by) jump(by) } }
     else if (k === Qt.Key_Left) arrow(-1, 0)
@@ -1140,7 +1249,7 @@ Item {
     else if (k === Qt.Key_Down) upDown(1)
     else if (k === Qt.Key_F2) edit(toName())
     else if (k === Qt.Key_Backspace) search(query.slice(0, -1))
-    else if (!query && text === ",") prefsOpen = !prefsOpen
+    else if (!query && text === ",") { savedOpen = false; prefsOpen = !prefsOpen }
     else if (!query && /^[0-9]$/.test(text)) {
       var slot = Number(text) || 10
       var to = Math.floor((snap.cur - 1) / 10) * 10 + slot
@@ -1190,7 +1299,7 @@ Item {
   // that, or close everything on it.
   readonly property int gripped: {
     if (editing) return editing
-    if (target !== 1 || p < 0.6 || held || prefsOpen || !pointer.containsMouse) return 0
+    if (target !== 1 || p < 0.6 || held || cardOpen || !pointer.containsMouse) return 0
     var x = pointer.mouseX, y = pointer.mouseY
     return spent && Math.hypot(x - spent.x, y - spent.y) < 8 ? 0 : headAt(x, y)
   }
@@ -1228,7 +1337,7 @@ Item {
   property string closing: ""
   property var closedAt: null
   function toClose() {
-    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen || editing) return null
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || cardOpen || editing) return null
     if (ring && win(sel) && !closedAt) return win(sel)
     var x = pointer.mouseX, y = pointer.mouseY, w = pointer.containsMouse ? windowAt(x, y) : null
     // Pressed again without moving, it goes on in that workspace, never in another
@@ -1277,7 +1386,7 @@ Item {
     if (now - fingerAt > 150) { axis = ""; axisX = 0; axisY = 0 }
     if (ended) { letGo(); panLetGo(now - fingerAt > 90 ? 0 : panVel); axis = ""; axisX = 0; axisY = 0; fingerAt = 0; return }
     fingerAt = now
-    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen || editing) return
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || cardOpen || editing) return
     if (axis === "") {
       axisX += dx; axisY += dy
       if (Math.hypot(axisX, axisY) < 5) return
@@ -1367,7 +1476,7 @@ Item {
       if (!before.head) { held = { none: true, dead: true, sx: x, sy: y }; return }
       again = before.head
     }
-    if (prefsOpen) { prefsOpen = false; return }
+    if (cardOpen) { cardShut(); return }
     // The second half of a double click on a close button is not about what came after.
     if (spent && Date.now() - spent.t < 700 && Math.hypot(x - spent.x, y - spent.y) < 8) return
     if (railHot) { held = { none: true, go: railHot, sx: x, sy: y }; return }
@@ -1423,7 +1532,7 @@ Item {
     return y <= r.y + r.h + (held && held.moved ? 10 : 4) && i >= 0 && i < 10 ? n : 0
   }
   function railAt(x, y) { var n = cellAt(x, y); return n && !desktop.elsewhere(n) ? n : 0 }
-  readonly property int railHot: target === 1 && p > 0.6 && !held && !prefsOpen && !editing && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
+  readonly property int railHot: target === 1 && p > 0.6 && !held && !cardOpen && !editing && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
   function cellOf(n) {
     var r = rail, a = snap.area
     return { x: r.x + (n - r.base - 1) * (r.w + r.gap), y: r.y, k: r.w / a.w, nw: a.w, nh: a.h, o: 0 }
@@ -1696,11 +1805,11 @@ Item {
           model: ScriptModel { values: root.prefs.view === "spread" ? root.ids.filter(function(n) { return n === root.cur }) : root.ids }
           Plate {
             required property int modelData
-            readonly property bool blooms: root.bloom !== null && root.bloom.ws === modelData
-            z: root.carrying(modelData) ? 700 : modelData === root.big ? 20 : modelData === root.lit && root.hush.x > 0 ? 15 : 10
-            quiet: modelData === root.lit ? 1 : root.quiet
-            raised: modelData === root.lit ? root.hush.x : 0
-            cover: blooms && root.bloom.made ? (1 - root.unveil) * Math.max(0, Math.min(1, root.p)) : 0
+            readonly property bool blooms: root.kin(modelData) !== null
+            z: root.carrying(modelData) ? 700 : modelData === root.big ? 20 : root.lit(modelData) && root.hush.x > 0 ? 15 : 10
+            quiet: root.lit(modelData) ? 1 : root.quiet
+            raised: root.lit(modelData) ? root.hush.x : 0
+            cover: blooms && root.bloom.made ? (1 - root.veil(modelData)) * Math.max(0, Math.min(1, root.p)) : 0
             r: root.disp["p" + modelData] || null
             area: panel.area
             screen: Qt.size(panel.width, panel.height)
@@ -1782,8 +1891,8 @@ Item {
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
             readonly property bool carried: w !== null && root.carrying(w.ws)
             pressed: root.pressed === modelData
-            quiet: w !== null && w.ws === root.lit ? 1 : root.quiet
-            veil: w !== null && root.bloom !== null && w.ws === root.bloom.ws ? root.unveil : 1
+            quiet: w !== null && root.lit(w.ws) ? 1 : root.quiet
+            veil: w !== null ? root.veil(w.ws) : 1
             live: root.shown && root.revealed && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
@@ -1802,64 +1911,73 @@ Item {
           z: root.carrying(root.cur) ? 780 : 310
           x: b.x - 2; y: b.y - 2; width: b.w + 4; height: b.h + 4
           visible: opacity > 0
-          opacity: root.prefs.view === "spread" || root.cur === root.spot ? 0 : root.labels * b.o * root.quiet
+          opacity: root.prefs.view === "spread" || root.spots.indexOf(root.cur) !== -1 ? 0 : root.labels * b.o * root.quiet
           color: "transparent"
           border.width: 2
           border.color: Commons.Color.foreground
         }
-        Rectangle {
-          // the one that is being opened, or gone to
-          id: glow
-          readonly property int ws: root.bloom && root.bloom.grown && !root.bloom.fading && root.prefs.view !== "spread" ? root.bloom.ws : 0
-          property int last: 0
-          onWsChanged: if (ws) last = ws
-          readonly property var b: root.box("p" + last)
-          z: 311
-          x: b.x - 3; y: b.y - 3; width: b.w + 6; height: b.h + 6
-          visible: opacity > 0
-          opacity: root.early * b.o * shows
-          property real shows: ws ? 1 : 0
-          Behavior on shows { NumberAnimation { duration: Style.duration(120) } }
-          color: "transparent"
-          border.width: 3
-          border.color: Commons.Color.accent
-        }
-        Column {
-          // Its name, in the middle of it for as long as there is nothing else, over a
-          // line that breathes until it is all there.
-          readonly property bool waits: glow.ws > 0 && root.bloom.made
-          z: 99 // the windows come over it
-          x: glow.b.x + (glow.b.w - width) / 2; y: glow.b.y + (glow.b.h - height) / 2
-          width: Math.max(0, glow.b.w - 2 * Style.space(14))
-          spacing: Style.space(12)
-          visible: waits && opacity > 0
-          opacity: waits ? root.early * glow.b.o * Math.max(0, 1 - 2 * root.unveil) : 0
-          Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            textFormat: Text.PlainText
-            text: parent.waits ? root.bloom.name : ""
-            elide: Text.ElideRight
-            maximumLineCount: 1
-            color: Commons.Color.foreground
-            font { family: Style.font.family; pixelSize: Math.round(Style.font.title * 1.4); bold: true }
-          }
+        Repeater {
+          model: root.glows
           Rectangle {
-            id: breath
-            property real air: 1
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: Style.space(56); height: 3
-            color: Qt.alpha(Commons.Color.accent, 0.22)
-            Rectangle {
-              anchors.centerIn: parent
-              width: Math.round(parent.width * breath.air / 2) * 2; height: parent.height
-              color: Commons.Color.accent
+            // one that is being opened, or gone to
+            required property int modelData
+            readonly property bool on: root.kin(modelData) !== null && root.bloom.grown && !root.bloom.fading && root.prefs.view !== "spread"
+            readonly property var b: root.box("p" + modelData)
+            z: 311
+            x: b.x - 3; y: b.y - 3; width: b.w + 6; height: b.h + 6
+            visible: opacity > 0
+            opacity: root.early * b.o * shows
+            property real shows: 0
+            Component.onCompleted: shows = Qt.binding(function() { return on ? 1 : 0 })
+            Behavior on shows { NumberAnimation { duration: Style.duration(120) } }
+            color: "transparent"
+            border.width: 3
+            border.color: Commons.Color.accent
+          }
+        }
+        Repeater {
+          model: root.glows
+          Column {
+            // Its name, in the middle of it for as long as there is nothing else, over a
+            // line that breathes until it is all there.
+            id: sign
+            required property int modelData
+            readonly property var m: root.kin(modelData)
+            readonly property bool waits: m !== null && root.bloom.made && root.bloom.grown && !root.bloom.fading && root.prefs.view !== "spread"
+            readonly property var b: root.box("p" + modelData)
+            z: 99 // the windows come over it
+            x: b.x + (b.w - width) / 2; y: b.y + (b.h - height) / 2
+            width: Math.max(0, b.w - 2 * Style.space(14))
+            spacing: Style.space(12)
+            visible: waits && opacity > 0
+            opacity: waits ? root.early * b.o * Math.max(0, 1 - 2 * root.veil(modelData)) : 0
+            Text {
+              width: parent.width
+              horizontalAlignment: Text.AlignHCenter
+              textFormat: Text.PlainText
+              text: sign.waits ? root.named(sign.modelData) || strings.t("workspace").arg(root.number(sign.modelData)) : ""
+              elide: Text.ElideRight
+              maximumLineCount: 1
+              color: Commons.Color.foreground
+              font { family: Style.font.family; pixelSize: Math.round(Style.font.title * 1.4); bold: true }
             }
-            SequentialAnimation on air {
-              running: root.shown && !root.still && glow.ws > 0 && root.bloom.made && !root.bloom.ready
-              loops: Animation.Infinite
-              NumberAnimation { to: 0.25; duration: 620; easing.type: Easing.InOutSine }
-              NumberAnimation { to: 1; duration: 620; easing.type: Easing.InOutSine }
+            Rectangle {
+              id: breath
+              property real air: 1
+              anchors.horizontalCenter: parent.horizontalCenter
+              width: Style.space(56); height: 3
+              color: Qt.alpha(Commons.Color.accent, 0.22)
+              Rectangle {
+                anchors.centerIn: parent
+                width: Math.round(parent.width * breath.air / 2) * 2; height: parent.height
+                color: Commons.Color.accent
+              }
+              SequentialAnimation on air {
+                running: root.shown && !root.still && sign.waits && !root.bloom.ready && !sign.m.ready
+                loops: Animation.Infinite
+                NumberAnimation { to: 0.25; duration: 620; easing.type: Easing.InOutSine }
+                NumberAnimation { to: 1; duration: 620; easing.type: Easing.InOutSine }
+              }
             }
           }
         }
@@ -1950,8 +2068,8 @@ Item {
             z: root.carrying(modelData) ? 805 : typing ? 812 : 330
             x: b.x; y: b.y - root.headH
             visible: opacity > 0
-            readonly property bool lit: root.spot === modelData
-            opacity: b.o * (lit ? root.early : root.labels * (modelData === root.lit ? 1 : root.quiet))
+            readonly property bool lit: root.spots.indexOf(modelData) !== -1
+            opacity: b.o * (lit ? root.early : root.labels * (root.lit(modelData) ? 1 : root.quiet))
             width: b.w; height: root.headH
             property real up: hot ? 1 : 0
             Behavior on up { NumberAnimation { duration: Style.duration(head.hot ? 80 : 60); easing.type: Easing.OutCubic } }
@@ -2105,7 +2223,7 @@ Item {
             selected: root.ring && root.summon < 0 && root.sel === modelData
             room: Math.max(0, Math.round(b.w - (below ? 0 : 10)))
             visible: opacity > 0 && room >= 60
-            opacity: root.labels * b.o * (w !== null && w.ws === root.lit ? 1 : root.quiet) * (w !== null && root.bloom !== null && w.ws === root.bloom.ws ? root.unveil : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
+            opacity: root.labels * b.o * (w !== null && root.lit(w.ws) ? 1 : root.quiet) * (w !== null ? root.veil(w.ws) : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
             x: Math.round(b.x + (b.w - width) / 2)
             y: Math.round(below ? b.y + b.h + 6 : b.y + b.h - height - 6)
           }
@@ -2188,7 +2306,7 @@ Item {
               readonly property bool used: here || count > 0
               readonly property bool own: railBox.taking && root.held.ws === n
               readonly property bool hot: railBox.taking && railBox.aimed === n
-              readonly property bool lit: root.spot === n
+              readonly property bool lit: root.spots.indexOf(n) !== -1
               readonly property color ink: hot || lit || (here && !own) ? Commons.Color.background : own ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 1 : 0.45)
               x: index * (railBox.r.w + railBox.r.gap)
               width: railBox.r.w; height: railBox.r.h
@@ -2220,7 +2338,7 @@ Item {
         }
 
         Column {
-          // saved workspaces by that name, which are not open
+          // saved workspaces by that name, which are not open, and sessions
           z: 950
           x: searchBox.x
           y: searchBox.y - height - 6
@@ -2241,13 +2359,13 @@ Item {
               color: Commons.Color.menu.background
               border.width: Math.max(1, Style.space(at ? 2 : 1))
               border.color: at ? Commons.Color.accent : Qt.alpha(Commons.Color.menu.border, 0.4)
-              Bookmark { id: mark; x: 16; anchors.verticalCenter: parent.verticalCenter; full: true; ink: row.ink }
+              Bookmark { id: mark; x: 16; anchors.verticalCenter: parent.verticalCenter; full: true; many: row.modelData.kind !== undefined; ink: row.ink }
               Text {
                 id: label
                 anchors { left: mark.right; leftMargin: 10; verticalCenter: parent.verticalCenter }
                 width: Math.min(implicitWidth, row.width - 36 - mark.width - does.width - 20)
                 textFormat: Text.PlainText
-                text: row.modelData.name
+                text: row.modelData.kind === "session" ? strings.t("session.tag").arg(row.modelData.name) : row.modelData.name
                 elide: Text.ElideRight
                 color: row.ink
                 font { family: Style.font.family; pixelSize: Style.font.title }
@@ -2256,7 +2374,7 @@ Item {
                 id: does
                 anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
                 textFormat: Text.PlainText
-                text: row.at ? strings.t("find.open") : row.modelData.windows === 1 ? strings.t("saved.window") : strings.t("saved.windows").arg(Commons.I18n.formatNumber(row.modelData.windows))
+                text: row.at ? strings.t("find.open") : row.modelData.kind ? savedCard.spaces(row.modelData.workspaces) : row.modelData.windows === 1 ? strings.t("saved.window") : strings.t("saved.windows").arg(Commons.I18n.formatNumber(row.modelData.windows))
                 color: Qt.alpha(Commons.Color.menu.text, 0.7)
                 font { family: Style.font.family; pixelSize: Style.font.body }
               }
@@ -2267,7 +2385,7 @@ Item {
         BorderSurface {
           id: searchBox
           z: 950
-          readonly property var goal: root.summoned || (root.bloom && root.bloom.landing ? root.bloom : null)
+          readonly property var goal: root.asking || (root.bloom && (root.summoned || root.bloom.landing) ? root.bloom : root.summoned)
           readonly property bool busy: goal !== null
           readonly property bool asked: busy || root.query !== ""
           readonly property bool found: root.wins.some(root.hit) || root.ids.some(root.meant)
@@ -2302,7 +2420,7 @@ Item {
             width: parent.width - (searchBox.busy ? 32 : go.width + 44)
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: searchBox.busy ? strings.t(searchBox.goal.made ? "find.opening" : "find.going").arg(searchBox.goal.name) : root.query + "▏"
+            text: searchBox.busy ? searchBox.goal.last ? strings.t("session.restoring") : strings.t(searchBox.goal.made === false ? "find.going" : "find.opening").arg(searchBox.goal.name) : root.query + "▏"
             elide: searchBox.busy ? Text.ElideRight : Text.ElideLeft
             color: Commons.Color.menu.text
             font { family: Style.font.family; pixelSize: Style.font.title }
@@ -2328,7 +2446,78 @@ Item {
           focusable: false
           background: Commons.Color.background
           text: strings.t("prefs")
-          onClicked: root.prefsOpen = !root.prefsOpen
+          onClicked: { root.savedOpen = false; root.prefsOpen = !root.prefsOpen }
+        }
+        Button {
+          id: savedButton
+          z: 950
+          x: prefsButton.x - width - Style.space(8)
+          y: prefsButton.y
+          opacity: root.labels
+          visible: opacity > 0
+          bordered: true
+          focusable: false
+          background: Commons.Color.background
+          text: strings.t("saved")
+          onClicked: { root.prefsOpen = false; root.savedOpen = !root.savedOpen; if (root.savedOpen) root.loadShelf() }
+        }
+        Rectangle {
+          // On an empty desktop: what was there before the login.
+          id: offer
+          readonly property bool up: root.offers && root.target === 1
+          z: 950
+          x: panel.area.x + (panel.area.w - width) / 2
+          y: searchBox.y - height - Style.space(8)
+          width: offerText.implicitWidth + Style.space(18) + offerShut.width + Style.space(12); height: Style.space(40)
+          visible: opacity > 0
+          opacity: root.labels * shows
+          property real shows: up ? 1 : 0
+          Behavior on shows { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+          radius: Style.cornerRadius
+          color: Commons.Color.menu.background
+          border.width: Math.max(1, Style.space(2))
+          border.color: offerOver.containsMouse ? Commons.Color.accent : Commons.Color.menu.border
+          property string says: ""
+          Binding on says { when: root.last !== null; value: root.last ? strings.t("session.offer").arg(savedCard.spaces(root.last.workspaces)) : ""; restoreMode: Binding.RestoreNone }
+          MouseArea { id: offerOver; anchors.fill: parent; enabled: offer.up; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.summonSession({ kind: "last", name: strings.t("session.last") }) }
+          Text {
+            id: offerText
+            x: Style.space(18)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: offer.says
+            color: offerOver.containsMouse ? Commons.Color.accent : Commons.Color.menu.text
+            font { family: Style.font.family; pixelSize: Style.font.title }
+          }
+          Item {
+            id: offerShut
+            anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
+            width: Style.space(36)
+            Cross { anchors.centerIn: parent; ink: shutOver.containsMouse ? Commons.Color.accent : Qt.alpha(Commons.Color.menu.text, 0.55) }
+            MouseArea { id: shutOver; anchors.fill: parent; enabled: offer.up; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.desktop.dismissLast() }
+          }
+        }
+        Saved {
+          id: savedCard
+          z: 960
+          strings: strings
+          open: root.savedOpen
+          most: savedButton.y - root.rail.y - root.rail.h - Style.space(30)
+          last: root.last
+          sessions: root.sessions
+          workspaces: root.saved
+          names: root.called
+          empty: root.desktop ? root.snap !== null && root.wins.length === 0 && root.desktop.bare() : true
+          x: panel.area.x + panel.area.w - width - 26
+          y: savedButton.y - height - 10 + (root.savedOpen ? 0 : 6)
+          opacity: root.savedOpen ? 1 : 0
+          visible: opacity > 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(root.savedOpen ? 110 : 80); easing.type: Easing.OutCubic } }
+          onSummoned: function(s, replace) { root.summonSession(s, replace) }
+          onPicked: function(s, ws) { if (ws) root.jump(ws); else root.summonOne(s) }
+          onKeep: function(name) { root.desktop.saveSession(name) }
+          onForget: function(kind, slug) { if (kind === "session") root.desktop.forgetSession(slug); else root.desktop.forgetWorkspace(slug) }
+          onFinished: scene.forceActiveFocus()
         }
         Preferences {
           z: 960
