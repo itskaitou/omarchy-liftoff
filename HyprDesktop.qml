@@ -30,36 +30,60 @@ Item {
 
   // A live picture of one window, at whatever size it is given.
   readonly property Component picture: Component {
-    ScreencopyView {
+    Item {
+      id: photo
       property string windowId: ""
-      readonly property var toplevel: root.toplevelFor(windowId)
-      readonly property bool ready: hasContent
-      property bool dropped: false
-      captureSource: toplevel && !dropped ? toplevel.wayland : null
-      live: false
+      property bool live: false
+      readonly property bool ready: hush || view.hasContent
       // `ready` again once there is a picture from after this call.
-      function renew() { dropped = true; dropped = false }
+      function renew() { if (!hush) view.renew() }
 
-      // Hyprland refuses a picture when the window is resized while it is being
-      // taken, and then nothing asks for another. So ask again: at once when a
-      // picture is lost, and now and then while one is overdue.
-      property bool lost: false
-      property int tries: 0
-      onHasContentChanged: {
-        lost = !hasContent && !dropped
-        if (hasContent) tries = 0
-      }
-      onToplevelChanged: tries = 0
-      // One that would not close may show nothing, though it says it has content.
+      // Asked to close, it keeps the picture it had, as large as it was: the window may
+      // get another size, or lose its picture, while there cannot be a new one.
       readonly property bool hush: root.hushed[windowId] === true
-      onHushChanged: if (!hush && toplevel) renew()
-      Timer {
-        interval: parent.lost ? 30 : 400
-        repeat: true
-        running: parent.toplevel !== null && !root.hushed[parent.windowId] && !parent.hasContent && parent.tries < 10
-        onTriggered: { parent.tries++; parent.lost = false; parent.renew() }
+      property size was
+      onHushChanged: { if (hush) was = Qt.size(width, height); else if (view.toplevel) view.renew() }
+
+      ScreencopyView {
+        id: view
+        anchors.fill: parent
+        readonly property var toplevel: root.toplevelFor(photo.windowId)
+        property bool dropped: false
+        captureSource: toplevel && !dropped ? toplevel.wayland : null
+        live: photo.live
+        function renew() { dropped = true; dropped = false; renewed = Date.now() }
+        property real renewed: 0
+
+        // Hyprland refuses a picture when the window is resized while it is being
+        // taken, and then nothing asks for another. So ask again: at once when a
+        // picture is lost, and now and then while one is overdue.
+        property bool lost: false
+        property int tries: 0
+        onHasContentChanged: {
+          lost = !hasContent && !dropped
+          if (hasContent) tries = 0
+        }
+        onToplevelChanged: tries = 0
+        Connections {
+          target: root
+          function onAgain(ids) { if (ids[photo.windowId] && !view.live && !view.hasContent && (view.lost || Date.now() - view.renewed > 90)) { view.lost = false; view.renew() } }
+        }
+        Timer {
+          interval: view.lost ? 30 : 400
+          repeat: true
+          running: view.toplevel !== null && !photo.hush && !root.awake[photo.windowId] && !view.hasContent && view.tries < 10
+          onTriggered: { view.tries++; view.lost = false; view.renew() }
+        }
+        paintCursor: false
       }
-      paintCursor: false
+      ShaderEffectSource {
+        id: held
+        visible: photo.hush || (root.awake[photo.windowId] === true && !view.hasContent)
+        width: photo.was.width; height: photo.was.height
+        sourceItem: view
+        live: false
+        hideSource: visible
+      }
     }
   }
 
@@ -221,21 +245,20 @@ Item {
 
   // A window's picture stops before the window goes: asking Hyprland (0.57) for a
   // picture of one that closed a moment ago ends the connection, and with it the
-  // whole shell. Stopped for a while after too, for one that is slow to close.
-  property var parting: ({})
-  // One that stays after all, and lost its picture meanwhile, may ask for another sooner.
-  property var hushed: ({})
+  // whole shell. So there are no more of it until Hyprland itself says it is still open,
+  // and it either asks something or had time enough: one that is only slow can go just then.
+  property var parting: ({})  // no live picture
+  property var hushed: ({})   // none at all
   property var leaving: []
-  function hushAll(ids) {
-    var p = Object.assign({}, parting)
-    ids.forEach(function(id) { p[id] = true })
-    parting = p
-    hushed = p
-    hushOver.restart()
-    partOver.restart()
+  function hushAll(ids, ours) {
+    var p = Object.assign({}, parting), h = Object.assign({}, hushed), d = Object.assign({}, doubts), a = Object.assign({}, awake), l = Object.assign({}, later), now = Date.now()
+    ids.forEach(function(id) { p[id] = h[id] = true; delete a[id]; delete l[id]; d[plain(id)] = { id: id, at: now, due: now + 500, ours: ours === true, sure: false } })
+    parting = p; hushed = h; doubts = d; awake = a; later = l
+    partEnd = now + 5000
+    lookNext()
   }
   function part(ids) {
-    hushAll(ids)
+    hushAll(ids, true)
     leaving = leaving.concat(ids)
     partNow.restart()
   }
@@ -248,8 +271,124 @@ Item {
       ids.forEach(function(id) { var t = root.target(id); if (t) Hyprland.dispatch("hl.dsp.window.close({ " + t + " })") })
     }
   }
-  Timer { id: hushOver; interval: 1500; onTriggered: root.hushed = ({}) }
-  Timer { id: partOver; interval: 5000; onTriggered: root.parting = ({}) }
+
+  // One with something unsaved asks first, and what it asks is behind the overview. So
+  // half a second later we look what is still open, or sooner if one wants attention or
+  // a dialog comes up. Such a one gets a new picture then, any other a second later.
+  // front is the window to go to, if it is clear which: one of them, or a dialog.
+  signal stayed(var list, string front) // [{ id, ws, at: when it was asked, asks: front is about this one }]
+  signal again(var ids)
+  property var doubts: ({})   // address -> { id, at, due, ours, sure: it is asking something }
+  property var popped: ({})   // windows that came up meanwhile
+  property var awake: ({})    // those that stayed and have a new picture, until it is live again
+  property var later: ({})    // and when the others get one
+  property real soon: 0       // something was said, so look before that
+  property real nextPicture: 0
+  property real lastTry: 0    // until then a picture that was refused is asked for again
+  property real partEnd: 0
+  readonly property bool doubting: Object.keys(doubts).some(function(k) { return doubts[k].ours })
+  function lookNext(failed) {
+    var next = soon || Infinity, k
+    for (k in doubts) next = Math.min(next, doubts[k].due)
+    for (k in awake) { if (watching && nextPicture < lastTry) next = Math.min(next, nextPicture); break }
+    for (k in later) next = Math.min(next, later[k])
+    for (k in parting) { next = Math.min(next, partEnd); break }
+    if (next === Infinity) { look.stop(); return }
+    look.interval = Math.max(failed ? 250 : 10, next - Date.now())
+    look.restart()
+  }
+  function hint(id, came) {
+    if (!Object.keys(doubts).length) return
+    if (came) { var p = Object.assign({}, popped); p[id] = true; popped = p }
+    else if (!doubts[id]) return
+    else doubts[id].sure = true
+    if (!soon) soon = Date.now() + 80
+    lookNext()
+  }
+  function forgotten(id) { // a new window can have the address of one that closed
+    if (!parting[id] && !parting["0x" + id] && !doubts[id]) return
+    var not = function(o) { o = Object.assign({}, o); delete o[id]; delete o["0x" + id]; return o }
+    doubts = not(doubts); awake = not(awake); later = not(later); hushed = not(hushed); parting = not(parting)
+  }
+  Timer { id: look; onTriggered: if (!roll.running && !roll.reading) { roll.at = Date.now(); roll.reading = true; roll.running = true } }
+  Process {
+    id: roll
+    property real at: 0
+    property bool reading: false
+    property bool failed: false
+    command: ["hyprctl", "-j", "clients"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var there = null
+        try { there = {}; JSON.parse(text).forEach(function(c) { there[root.plain(c.address)] = c }) } catch (e) { there = null }
+        roll.failed = there === null
+        if (there) root.looked(there, roll.at)
+        roll.reading = false
+        roll.over()
+      }
+    }
+    onExited: over()
+    function over() { if (!running && !reading) root.lookNext(failed) }
+  }
+  function looked(there, at) {
+    var k, d = Object.assign({}, doubts), open = [], front = "", asker = "", lost = false
+    var not = function(o, id) { o = Object.assign({}, o); delete o[id]; return o }
+    var went = function(k) { if (!root.gone[k]) { root.gone[k] = true; lost = true } }
+    for (k in d) if (d[k].at <= at) { if (there[k]) open.push(k); else { went(k); delete d[k] } }
+    // A dialog is of the same app, or floats on the same workspace.
+    for (var q in popped) {
+      var w = there[q]
+      if (w) open.forEach(function(k) {
+        var o = there[k]
+        if (o.pid !== w.pid && !(w.floating && o.workspace.id === w.workspace.id)) return
+        d[k].sure = true
+        front = w.address
+        asker = k
+      })
+    }
+    // Before its time only if all that are left are asking.
+    soon = 0
+    var early = open.length > 0 && open.every(function(k) { return d[k].sure }), some = open.some(function(k) { return d[k].sure }), list = [], up = {}, wait = Object.assign({}, later)
+    open.forEach(function(k) {
+      if (!early && d[k].due > at) { if (some) soon = at + 80; return }
+      var o = d[k]
+      if (!front && o.sure) { front = o.id; asker = k }
+      if (o.ours) list.push({ id: o.id, ws: there[k].workspace.id, at: o.at, asks: asker === k })
+      delete d[k]
+      if (o.sure) up[o.id] = true
+      else wait[o.id] = o.at + 1500
+    })
+    for (k in wait) if (at >= wait[k]) { if (there[plain(k)]) up[k] = true; else went(plain(k)); delete wait[k] }
+    later = wait
+    if (Object.keys(up).length) {
+      awake = Object.assign({}, awake, up)
+      var h = Object.assign({}, hushed)
+      for (k in up) delete h[k]
+      hushed = h // and with that they get a new picture
+      nextPicture = at + 50
+      lastTry = at + 450
+    }
+    doubts = d
+    if (!Object.keys(d).length) popped = {}
+    if (at >= lastTry) nextPicture = lastTry
+    else if (at >= nextPicture) {
+      var ask = {}, any = false
+      for (k in awake) if (there[plain(k)]) ask[k] = any = true; else { went(plain(k)); awake = not(awake, k) }
+      nextPicture = at + 50
+      if (any) again(ask)
+    }
+    if (at >= partEnd) {
+      for (k in parting) if (!there[plain(k)]) went(plain(k))
+      awake = {}; later = {}; hushed = {}; parting = {}
+    }
+    if (lost) settle.restart()
+    if (!list.length) return
+    refresh()
+    var name = plain(front), all = root.windows()
+    front = ""
+    for (var i = 0; i < all.length; i++) if (plain(all[i].address) === name) front = String(all[i].address)
+    stayed(list, front)
+  }
   function closeWindow(id) { part([id]) }
   // Asks every window there to close, the tabs hidden in a group too. One with
   // something unsaved may ask first, and stay.
@@ -443,7 +582,10 @@ Item {
         var id = root.plain(String(event.data).split(",")[0])
         delete root.gone[id]
         root.asked = root.asked.filter(function(a) { return a !== id })
+        root.forgotten(id)
+        root.hint(id, true)
       }
+      if (name === "urgent") root.hint(root.plain(event.data), false)
       if (name === "closewindow") { root.gone[root.plain(event.data)] = true; settle.restart() }
       if (name === "configreloaded") { scrollSpeed.running = true; scrollWay.running = true }
       if (name === "custom") { if (String(event.data).indexOf("liftoff ") === 0) root.hear(String(event.data).slice(8)); return }

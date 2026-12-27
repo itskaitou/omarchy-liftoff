@@ -9,6 +9,8 @@
   "saved.windows": "%1 windows",
   "saved.window": "1 window",
   "workspace": "Workspace %1",
+  "stays": "%1 asked to stay open",
+  "stays.many": "%1 windows asked to stay open",
   "name.hint": "Name this workspace",
   "name.save": "Name it to save it",
   "saved": "Saved",

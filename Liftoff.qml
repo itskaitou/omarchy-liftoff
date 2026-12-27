@@ -553,6 +553,7 @@ Item {
     ignoreUnknownSignals: true
     function onChanged() { root.follow() }
     function onToggled() { root.toggle() }
+    function onStayed(list, front) { root.stayed(list, front) }
     function onKept(ws, fine) { if (root.kept && root.kept.ws === ws) { root.kept = fine ? { ws: ws, done: true } : null; keptOver.interval = 1300; keptOver.restart() } }
     function onOpened(token, ws, first, fine) { root.arrived(token, ws, first, fine) }
     function onWanted(what, token, ws, name, wait, all, last) { root.wanted(what, token, ws, name, wait, all, last) }
@@ -795,7 +796,8 @@ Item {
     else if (held && held.moved) { var free = heldAt(held); d["w" + held.id] = { x: free.x, y: free.y, k: held.k, nw: held.nw, nh: held.nh, o: 1 } }
     else if (dropped) d["w" + dropped.id] = dropped.at
     if (flung && d["p" + flung.ws]) {
-      var lift = function(k) { if (d[k]) d[k] = Object.assign({}, d[k], { y: d[k].y + flung.y, o: d[k].o * Math.max(0, Math.min(1, 1.3 + 1.3 * flung.y / flung.h)) }) }
+      // Never quite gone: what is asked to close from up there keeps its last picture.
+      var lift = function(k) { if (d[k]) d[k] = Object.assign({}, d[k], { y: d[k].y + flung.y, o: d[k].o * Math.max(0.005, Math.min(1, 1.3 + 1.3 * flung.y / flung.h)) }) }
       lift("p" + flung.ws)
       on(flung.ws).forEach(function(w) { lift("w" + w.id) })
     }
@@ -906,7 +908,7 @@ Item {
     snap = withBloom(s); cur = s.cur; look = s.cur
     pan = middle(cur); panStop()
     editing = 0; saving = false; toKeep = 0; kept = null; summon = -1; tapped = 0; query = ""; ring = false; cardShut(); asking = null; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
-    superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
+    superDown = false; clearing = 0; closing = ""; closedAt = null; stays = null; leftAt = Date.now(); flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
     sel = favourite(cur)
     revealed = false
@@ -942,7 +944,7 @@ Item {
     if (chosen && !chosen.id && target === 0) desktop.dropFocus()
     down()
     if (bloom && (bloom.ready || bloom.fading)) bloom = null
-    flung = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null
+    flung = null; stays = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null
     held = null; dropped = null; cardShut()
     if (desktop) desktop.watching = false
     prepare()
@@ -950,6 +952,8 @@ Item {
   }
   function aim(to, speed, pace) {
     target = to
+    if (!to) { leftAt = Date.now(); if (stays && !stays.landing) stays = null }
+    if (to && stays && stays.landing) stays = null
     if (to) down() // turned round halfway
     if (!to) {
       // Of one that is not all there yet we say so when it is.
@@ -1048,6 +1052,8 @@ Item {
   }
   // Something else changed the workspace, such as a click in the bar: go along.
   function went(n) {
+    // Hyprland goes to what wants attention by itself. We go there once it is to be seen.
+    if (target === 1 && shown && n !== cur && (stays || (desktop.doubting && (n === clearing || (win(closing) || { ws: 0 }).ws === n)))) return
     if (target !== 1 || !shown || !snap || !(n > 0) || n === cur || swapped || dropped) return
     if (ids.indexOf(n) === -1 && Math.floor((n - 1) / 10) !== Math.floor((cur - 1) / 10)) { if (n < 9000) leave(); return } // on another monitor
     goTo(n)
@@ -1348,7 +1354,7 @@ Item {
   }
   function closeOne() {
     var w = toClose()
-    if (!w || w.id === closing) return
+    if (!w || w.id === closing || (stays && stays.ids.indexOf(w.id) !== -1)) return
     closing = w.id
     var seen = pointer.containsMouse ? windowAt(pointer.mouseX, pointer.mouseY) : null
     closedAt = { x: pointer.mouseX, y: pointer.mouseY, ws: w.ws, key: !seen || seen.id !== w.id }
@@ -1371,7 +1377,7 @@ Item {
     if (ids.indexOf(n) === -1) insert({ id: w.id, from: w.ws }, null, at, n)
     else put(w.id, n, at)
   }
-  Timer { id: closeGiveUp; interval: 1500; onTriggered: root.closing = "" }
+  Timer { id: closeGiveUp; interval: 1500; onTriggered: root.closing = "" } // see stayed()
 
   // Two fingers up on a workspace throw it away. It goes along with them, and comes
   // back if they let go too soon, or if something on it has to ask first.
@@ -1445,8 +1451,64 @@ Item {
     desktop.clearWorkspace(ws)
     desktop.refresh()
   }
-  // Whatever is still there by then wants an answer first: show it again.
+  // Whatever is still there wants an answer first. The desktop says so, see stayed(); this
+  // is for when it could not.
   Timer { id: clearGiveUp; interval: 1500; onTriggered: { if (root.on(root.clearing).length) { root.spent = null; if (root.flung) { root.flung.to = "back"; root.flung.sent = false; tick.start() } } root.clearing = 0 } }
+
+  // What asks something before it closes does that behind the overview. So once we know:
+  // it comes back with a new picture, says so, and a moment later we are down there, with
+  // the question in front of you. Unless you are doing something else by then.
+  property var stays: null    // { ids, spaces, front, by: the one that asks, go: the one shown for it, query, back: it is to be seen again, until, landing }
+  property real leftAt: 0     // before this it was another time, or you left
+  function stayed(list, front) {
+    var l = list.filter(function(s) { return s.at > leftAt })
+    if (!l.length || target !== 1 || !shown || (stays && stays.landing)) return
+    var had = stays ? stays.ids : [], spaces = stays ? stays.spaces : []
+    stays = {
+      ids: had.concat(l.map(function(s) { return s.id }).filter(function(id) { return had.indexOf(id) === -1 })), spaces: spaces.concat(l.map(function(s) { return s.ws })),
+      front: front || (stays ? stays.front : ""), by: (l.filter(function(s) { return s.asks })[0] || { id: stays ? stays.by : "" }).id, go: "", query: query, back: false, until: Date.now() + 450, landing: false
+    }
+    face.restart()
+  }
+  function backAgain() {
+    var s = stays, l = s.ids.map(win).filter(function(w) { return w }).sort(function(a, b) { return a.order - b.order })
+    if (s.ids.indexOf(closing) !== -1) closing = ""
+    if (s.spaces.indexOf(clearing) !== -1) clearing = 0
+    if (flung && flung.to === "away" && s.spaces.indexOf(flung.ws) !== -1) { flung.to = "back"; flung.sent = false }
+    spent = null
+    tick.start()
+    if (!l.length) { stays = null; return }
+    var w = win(s.by) || l[0], asks = win(s.front)
+    // A dialog comes up on the workspace you were on, away from what it is about.
+    if (asks && s.ids.indexOf(asks.id) === -1 && asks.ws !== w.ws) desktop.moveWindow(asks.id, w.ws)
+    if (query === s.query && !editing && !held) { if (prefs.view === "strip" && look !== w.ws) preview(w.ws); select(w.id); reveal(w.ws) }
+    stays = Object.assign({}, s, { back: true, go: w.id, until: Date.now() + 280 })
+  }
+  Timer {
+    id: face
+    interval: 16
+    repeat: true
+    onTriggered: {
+      var s = root.stays
+      if (!s || s.landing || root.target !== 1) { stop(); return }
+      var there = s.ids.filter(root.win)
+      if (!s.back) {
+        // The picture first: it has another size by now.
+        for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && !t.ready && there.indexOf(t.windowId) !== -1 && Date.now() < s.until) return }
+        root.backAgain()
+        return
+      }
+      // It was only slow.
+      if (!there.length) { root.stays = null; return }
+      if (there.length < s.ids.length) root.stays = s = Object.assign({}, s, { ids: there })
+      if (root.swiping || root.held || root.dropped || root.swapped || root.editing || root.cardOpen || root.query !== s.query || root.bloom || root.asking || (root.flung && !root.flung.to) || (root.ring && root.sel !== s.go && root.win(s.go))) { root.stays = null; return }
+      if (Date.now() < s.until || root.flung || root.desktop.doubting) return
+      var own = root.win(s.go) || root.win(there[0]), w = root.win(s.front) || own
+      if (w.ws !== own.ws) { if (Date.now() < s.until + 300) return; w = own } // on its way
+      root.stays = Object.assign({}, s, { landing: true })
+      root.jump(w.ws, w.id, 25)
+    }
+  }
   // Where the last one was closed. The next one slides under the pointer, and is not
   // a choice until that moves, so pressing twice never closes two.
   property var spent: null
@@ -2226,6 +2288,39 @@ Item {
             opacity: root.labels * b.o * (w !== null && root.lit(w.ws) ? 1 : root.quiet) * (w !== null ? root.veil(w.ws) : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
             x: Math.round(b.x + (b.w - width) / 2)
             y: Math.round(below ? b.y + b.h + 6 : b.y + b.h - height - 6)
+          }
+        }
+
+        Rectangle {
+          // on what stayed open: why we are going there
+          id: why
+          readonly property var s: root.stays
+          readonly property bool up: s !== null && s.back
+          property string whom: ""
+          property int many: 1
+          onSChanged: if (s && s.back) { whom = s.go; many = s.ids.length }
+          readonly property var b: root.box("w" + whom)
+          readonly property var a: panel.area
+          z: 948
+          width: whyText.implicitWidth + Style.space(32); height: Style.space(42)
+          x: Math.round(Math.max(a.x + 8, Math.min(a.x + a.w - width - 8, b.x + (b.w - width) / 2)))
+          y: Math.round(Math.max(a.y + 8, Math.min(a.y + a.h - height - Style.space(76), b.y + b.h - height - Style.space(44))))
+          visible: opacity > 0
+          opacity: root.early * shows
+          property real shows: up ? 1 : 0
+          Behavior on shows { NumberAnimation { duration: Style.duration(80); easing.type: Easing.OutCubic } }
+          radius: Style.cornerRadius
+          color: Commons.Color.menu.background
+          border.width: Math.max(1, Style.space(2))
+          border.color: Commons.Color.accent
+          TextMetrics { id: whose; font: whyText.font; text: root.titles[why.whom] || ""; elide: Text.ElideRight; elideWidth: Style.space(260) }
+          Text {
+            id: whyText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: why.many > 1 ? strings.t("stays.many").arg(Commons.I18n.formatNumber(why.many)) : strings.t("stays").arg(whose.elidedText)
+            color: Commons.Color.menu.text
+            font { family: Style.font.family; pixelSize: Style.font.title }
           }
         }
 

@@ -176,7 +176,7 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 - It stands by, unseen, so a swipe starts at once. That costs some memory and no CPU, and it steps aside while something is fullscreen.
 - The Hyprland plugin only fits the Hyprland it was built for. After an update it is built again at the next login.
 - After `omarchy plugin update`, log out and in to get the new version.
-- Windows are asked to close, so one with unsaved work can still ask you first.
+- Windows are asked to close, so one with unsaved work can still ask you first. Then it comes back, says that it asked to stay open, and you land right on its question. Not if you went elsewhere meanwhile.
 - `Super + W` and `Super + Shift +` a number are whatever keys do that for you. In the overview they need the Hyprland plugin.
 - Dropping a window on a certain side of a tile is for the dwindle layout, and needs the Hyprland plugin. Without it the window goes wherever Hyprland puts it.
 - `Super` + drag works too, the way it does on the desktop. That also needs the Hyprland plugin.
