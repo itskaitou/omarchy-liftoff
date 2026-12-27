@@ -104,7 +104,7 @@ Item {
     onLoadFailed: if (!writing) root.takeNames({ names: {}, recent: root.recent })
     onSaved: done()
     onSaveFailed: { console.warn("liftoff: could not write", path); done() }
-    function done() { writing = false; if (behind) root.saveNames(); else reload() }
+    function done() { writing = false; if (behind) root.saveNames(); else reload(); root.keepNow() }
   }
   function takeNames(d) {
     recent = d.recent
@@ -157,12 +157,58 @@ Item {
     editing = ws
   }
   function editDone(keep) {
-    var ws = editing, name = draft
+    var ws = editing, name = draft, save = saving
     if (!ws) return
     editing = 0
+    saving = false
     if (keep && Names.clean(name) !== named(ws)) rename(function(names) { return Names.set(names, ws, name) }, name)
+    if (keep && save && named(ws)) keepOne(ws)
     scene.forceActiveFocus()
   }
+  // ---- saving a workspace, to open it again another day
+  // By the bookmark on its title bar. One without a name gets that first.
+  property bool saving: false  // the name being typed is for that
+  property int toKeep: 0       // waits for its name to be in the file
+  property var kept: null      // { ws, done }: what the title bar shows for a moment
+  readonly property var saved: desktop && desktop.saved || []
+  function isSaved(ws) { var n = named(ws).toLowerCase(); return n !== "" && saved.some(function(s) { return s.name.toLowerCase() === n }) }
+  function keepOne(ws) {
+    if (kept || toKeep || !on(ws).length) return
+    if (!named(ws)) { edit(ws); saving = editing === ws; return }
+    toKeep = ws
+    if (!namesFile.writing) keepNow()
+  }
+  function keepNow() {
+    var ws = toKeep
+    if (!ws || namesFile.writing) return
+    toKeep = 0
+    kept = { ws: ws, done: false }
+    keptOver.interval = 8000
+    keptOver.restart()
+    desktop.saveWorkspace(ws, named(ws))
+  }
+  Timer { id: keptOver; onTriggered: root.kept = null }
+  // While fingers or a click are opening it there is better to do than reading files.
+  Timer { id: savedSoon; interval: 350; onTriggered: if (root.desktop) root.desktop.loadSaved() }
+  onSavedChanged: if (query && summon < 0 && !found()) summon = summons.length ? 0 : -1
+
+  // Saved ones that are not open turn up in the search, below what is.
+  property int summon: -1      // which of those the keyboard is at
+  readonly property var summons: {
+    if (query === "") return []
+    var open = Object.keys(called).map(function(k) { return called[k].toLowerCase() })
+    return saved.filter(function(s) { var n = s.name.toLowerCase(); return n.indexOf(query) !== -1 && open.indexOf(n) === -1 }).slice(0, 3)
+  }
+  function found() { return wins.some(hit) || ids.some(meant) }
+  function summonOne(s) {
+    if (!s || target !== 1 || held || dropped || swapped) return
+    // Where you are will do, if there is nothing here.
+    if (cur === snap.cur && !on(cur).length && !named(cur)) { var here = cur; leave(); desktop.openSaved(s.slug, here); return }
+    var n = fresh()
+    if (!n) leave()
+    desktop.openSaved(s.slug, n || 0)
+  }
+
   onIdsChanged: if (editing && ids.indexOf(editing) === -1) editDone(false)
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -224,6 +270,7 @@ Item {
     ignoreUnknownSignals: true
     function onChanged() { root.follow() }
     function onToggled() { root.toggle() }
+    function onKept(ws, fine) { if (root.kept && root.kept.ws === ws) { root.kept = fine ? { ws: ws, done: true } : null; keptOver.interval = 1300; keptOver.restart() } }
     function onCounted(used, there, at) { root.counted(used, there, at) }
     function onRested() { root.prepare() }
     function onWent(n) { root.went(n) }
@@ -562,7 +609,7 @@ Item {
     if (!s) return false
     snap = s; cur = s.cur; look = s.cur
     pan = middle(cur); panStop()
-    editing = 0; tapped = 0; query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
+    editing = 0; saving = false; toKeep = 0; kept = null; summon = -1; tapped = 0; query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
     superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
     names()
     sel = favourite(cur)
@@ -607,7 +654,8 @@ Item {
     // Letting go of a slow swipe settles gently; 2 is a brisk drag, 4 a flick, and a
     // key press (no speed at all) wants to be there.
     closeW = pace || 32
-    if (to) going = null
+    if (to) { going = null; savedSoon.restart() }
+    else savedSoon.stop()
     var flick = to && speed !== undefined ? Math.max(0, Math.min(1, (speed - 1.2) / 2.2)) : 0
     if (to) openW = speed === undefined ? 29 : 17 + 29 * flick
     vel = Motion.landing(speed === undefined ? vel : speed * (1 + 0.6 * flick), to - p, to ? openW : closeW)
@@ -702,7 +750,7 @@ Item {
     editDone(true)
     var plan = Layout.insert(desktop.used().concat(ids), ids[ids.length - 1], Infinity, cur)
     var n = plan && !plan.moves.length ? plan.at : desktop.freeWorkspace(cur)
-    if (!n) return
+    if (!n) return 0
     var a = snap.area, d = disp.plus, from = {}
     from["p" + n] = { x: d.x, y: d.y, k: d.nw / a.w, nw: a.w, nh: a.h, o: 1 }
     send({ ws: n, id: "", from: snap.cur, tries: 0 })
@@ -710,8 +758,9 @@ Item {
       snap = Object.assign({}, snap, { ids: ids.concat([n]).sort(function(x, y) { return x - y }) })
       cur = n; look = n; sel = ""
     }, from)
-    ring = false
+    query = ""; ring = false; summon = -1
     land()
+    return n
   }
 
   Timer {
@@ -821,26 +870,39 @@ Item {
       ringOff = n
     }
     sel = id
+    var w = win(id)
+    if (w && hit(w)) summon = -1
     ringMoved()
     tick.start()
   }
   function preview(ws) { rebase(function() { look = ws }); sel = favourite(ws); ringOff = null; ringMoved() }
+  // Whether there was anywhere to go.
   function arrow(dx, dy) {
     if (prefs.view === "strip" && dx) {
       var n = ids[ids.indexOf(look) + dx]
       if (n !== undefined) { preview(n); ring = true }
-      return
+      return true
     }
-    if (!ring && sel) { select(sel); return }
+    if (!ring && sel) { select(sel); return true }
     var r = {}
     wins.forEach(function(w) { if (hit(w) || w.id === sel) r[w.id] = raw["w" + w.id] })
-    if (!sel) { for (var first in r) { select(first); return } return }
+    if (!sel) { for (var first in r) { select(first); return true } return false }
     var to = Layout.nearest(r, sel, dx, dy)
     if (to) { select(to); reveal(win(to).ws) }
+    return !!to
+  }
+  // Those saved are below everything else.
+  function upDown(d) {
+    if (summon < 0) { if (!(d > 0 && !found()) && arrow(0, d)) return; if (d > 0 && summons.length) summon = 0; return }
+    if (summon + d >= 0) summon = Math.min(summons.length - 1, summon + d)
+    else if (found()) summon = -1
   }
   function search(text) {
     query = text
+    summon = -1
     if (!text) return
+    if (savedSoon.running) { savedSoon.stop(); desktop.loadSaved() }
+    if (!found()) { if (summons.length) summon = 0; return }
     var w = win(sel)
     if (!(ring && w && hit(w))) { w = win(favourite(ids.filter(meant)[0])); for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
     if (!w) {
@@ -868,11 +930,12 @@ Item {
       return
     }
     if (target !== 1 || held) return
-    if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look); else { var by = ids.filter(meant)[0]; if (by) jump(by) } }
+    if ((k === Qt.Key_Return || k === Qt.Key_Enter) && summon >= 0) summonOne(summons[summon])
+    else if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look); else { var by = ids.filter(meant)[0]; if (by) jump(by) } }
     else if (k === Qt.Key_Left) arrow(-1, 0)
     else if (k === Qt.Key_Right) arrow(1, 0)
-    else if (k === Qt.Key_Up) arrow(0, -1)
-    else if (k === Qt.Key_Down) arrow(0, 1)
+    else if (k === Qt.Key_Up) upDown(-1)
+    else if (k === Qt.Key_Down) upDown(1)
     else if (k === Qt.Key_F2) edit(toName())
     else if (k === Qt.Key_Backspace) search(query.slice(0, -1))
     else if (!query && text === ",") prefsOpen = !prefsOpen
@@ -933,6 +996,13 @@ Item {
     var b = raw["p" + ws]
     return !!b && !editing && on(ws).length > 0 && inside({ x: b.x + b.nw * b.k - headH - 5, y: b.y - headH, w: headH + 5, h: headH }, x, y)
   }
+  // The bookmark beside it, on a title bar with room for both.
+  function canKeep(ws) { var b = raw["p" + ws]; return !!b && !editing && on(ws).length > 0 && b.nw * b.k >= Style.space(110) }
+  function onKeep(ws, x, y) {
+    var b = raw["p" + ws]
+    return canKeep(ws) && inside({ x: b.x + b.nw * b.k - 2 * headH - 3, y: b.y - headH, w: headH - 3, h: headH }, x, y)
+  }
+  readonly property bool keepHot: gripped > 0 && onKeep(gripped, pointer.mouseX, pointer.mouseY)
   readonly property bool closeHot: gripped > 0 && onClose(gripped, pointer.mouseX, pointer.mouseY)
   property int risen: 0
   onGrippedChanged: Qt.callLater(rise)
@@ -1101,6 +1171,7 @@ Item {
     if (railHot) { held = { none: true, go: railHot, sx: x, sy: y }; return }
     if (cellAt(x, y)) { held = { none: true, dead: true, sx: x, sy: y }; return } // not ours to go to
     if (gripped && onClose(gripped, x, y)) { held = { none: true, close: gripped, sx: x, sy: y }; return }
+    if (gripped && onKeep(gripped, x, y)) { held = { none: true, keep: gripped, sx: x, sy: y }; return }
     var head = headAt(x, y), w = head ? null : windowAt(x, y)
     var ws = head || (w ? 0 : workspaceAt(x, y))
     if (!w && !ws) { held = { none: true, sx: x, sy: y }; return }
@@ -1217,6 +1288,7 @@ Item {
       if (Math.hypot(x - h.sx, y - h.sy) > 12) return
       if (h.dead) return
       if (h.go) { if (railAt(x, y) === h.go) goTo(h.go) }
+      else if (h.keep) { if (onKeep(h.keep, x, y)) keepOne(h.keep) }
       else if (h.close) { if (onClose(h.close, x, y)) clearOne(h.close) }
       else if (atPlus(x, y)) fresh()
       else leave()
@@ -1587,7 +1659,7 @@ Item {
           id: ringBox
           z: root.flung ? 807 : 320
           visible: opacity > 0
-          opacity: root.ring && root.sel !== "" && root.target === 1 && root.p > 0.5 && !(root.held && root.held.moved) ? 1 : 0
+          opacity: root.ring && root.sel !== "" && root.summon < 0 && root.target === 1 && root.p > 0.5 && !(root.held && root.held.moved) ? 1 : 0
           Behavior on opacity { NumberAnimation { duration: Style.duration(70) } }
           color: "transparent"
           border.width: 3
@@ -1609,7 +1681,7 @@ Item {
             readonly property bool here: modelData === root.cur
             readonly property bool typing: root.editing === modelData
             readonly property string title: root.named(modelData)
-            readonly property bool hot: typing ? true : root.held ? root.held.ws === modelData || root.held.close === modelData : root.gripped === modelData
+            readonly property bool hot: typing ? true : root.held ? root.held.ws === modelData || root.held.close === modelData || root.held.keep === modelData : root.gripped === modelData || (root.kept !== null && root.kept.ws === modelData)
             z: root.carrying(modelData) ? 805 : typing ? 812 : 330
             x: b.x; y: b.y - root.headH
             visible: opacity > 0
@@ -1696,7 +1768,7 @@ Item {
                       anchors { fill: parent; leftMargin: 3 }
                       verticalAlignment: Text.AlignVCenter
                       textFormat: Text.PlainText
-                      text: strings.t("name.hint")
+                      text: strings.t(root.saving ? "name.save" : "name.hint")
                       elide: Text.ElideRight
                       color: Qt.alpha(Commons.Color.background, 0.6)
                       font: field.font
@@ -1705,13 +1777,30 @@ Item {
                 }
                 Text {
                   visible: !head.typing
-                  anchors { left: digit.visible ? digit.right : parent.left; right: parent.right; leftMargin: digit.visible ? 8 : 10; rightMargin: root.headH + 4; verticalCenter: parent.verticalCenter }
+                  anchors { left: digit.visible ? digit.right : parent.left; right: parent.right; leftMargin: digit.visible ? 8 : 10; rightMargin: (keep.visible ? 2 : 1) * root.headH + 4; verticalCenter: parent.verticalCenter }
                   horizontalAlignment: Text.AlignLeft
                   textFormat: Text.PlainText
                   text: head.title || strings.t("workspace").arg(root.number(head.modelData))
                   elide: Text.ElideRight
                   color: Commons.Color.background
                   font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+                }
+                Rectangle {
+                  // Saves it. Filled once it has been, and a tick right after.
+                  id: keep
+                  readonly property bool hot: head.hot && (root.keepHot || (root.held !== null && root.held.keep === head.modelData))
+                  readonly property bool ticked: root.kept !== null && root.kept.ws === head.modelData && root.kept.done
+                  visible: !head.typing && root.canKeep(head.modelData)
+                  anchors { right: shut.left; rightMargin: 3; verticalCenter: parent.verticalCenter }
+                  width: root.headH - 6; height: width
+                  radius: Math.min(Style.cornerRadius, width / 2)
+                  color: hot ? Commons.Color.background : "transparent"
+                  Bookmark {
+                    anchors.centerIn: parent
+                    ticked: keep.ticked
+                    full: root.isSaved(head.modelData)
+                    ink: keep.hot ? Commons.Color.accent : Commons.Color.background
+                  }
                 }
                 Rectangle {
                   id: shut
@@ -1747,7 +1836,7 @@ Item {
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
             icon: w ? root.iconFor(w.cls) : ""
-            selected: root.ring && root.sel === modelData
+            selected: root.ring && root.summon < 0 && root.sel === modelData
             room: Math.max(0, Math.round(b.w - (below ? 0 : 10)))
             visible: opacity > 0 && room >= 60
             opacity: root.labels * b.o * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
@@ -1764,7 +1853,7 @@ Item {
           // Windows sliding under a resting pointer are not a choice.
           property real lx: -1
           property real ly: -1
-          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.editing ? Qt.ArrowCursor : root.closeHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
+          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.editing ? Qt.ArrowCursor : root.closeHot || root.keepHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
           onPressed: function(m) { root.panStop(); root.press(m.x, m.y) }
           onWheel: function(e) {
             // Qt rounds a finger's small steps to 0 px, but not in angleDelta,
@@ -1863,7 +1952,53 @@ Item {
           }
         }
 
+        Column {
+          // saved workspaces by that name, which are not open
+          z: 950
+          x: searchBox.x
+          y: searchBox.y - height - 6
+          width: searchBox.width
+          spacing: 6
+          opacity: root.labels
+          visible: opacity > 0 && root.target === 1
+          Repeater {
+            model: root.summons
+            Rectangle {
+              id: row
+              required property var modelData
+              required property int index
+              readonly property bool at: root.summon === index
+              readonly property color ink: at || over.containsMouse ? Commons.Color.accent : Commons.Color.menu.text
+              width: parent.width; height: Style.space(42)
+              radius: Style.cornerRadius
+              color: Commons.Color.menu.background
+              border.width: Math.max(1, Style.space(at ? 2 : 1))
+              border.color: at ? Commons.Color.accent : Qt.alpha(Commons.Color.menu.border, 0.4)
+              Bookmark { id: mark; x: 16; anchors.verticalCenter: parent.verticalCenter; full: true; ink: row.ink }
+              Text {
+                id: label
+                anchors { left: mark.right; leftMargin: 10; verticalCenter: parent.verticalCenter }
+                width: Math.min(implicitWidth, row.width - 36 - mark.width - does.width - 20)
+                textFormat: Text.PlainText
+                text: row.modelData.name
+                elide: Text.ElideRight
+                color: row.ink
+                font { family: Style.font.family; pixelSize: Style.font.title }
+              }
+              Text {
+                id: does
+                anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+                textFormat: Text.PlainText
+                text: row.at ? strings.t("find.open") : row.modelData.windows === 1 ? strings.t("saved.window") : strings.t("saved.windows").arg(Commons.I18n.formatNumber(row.modelData.windows))
+                color: Qt.alpha(Commons.Color.menu.text, 0.7)
+                font { family: Style.font.family; pixelSize: Style.font.body }
+              }
+              MouseArea { id: over; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.summonOne(row.modelData) }
+            }
+          }
+        }
         BorderSurface {
+          id: searchBox
           z: 950
           readonly property bool found: root.wins.some(root.hit) || root.ids.some(root.meant)
           x: panel.area.x + (panel.area.w - width) / 2
@@ -1907,7 +2042,7 @@ Item {
             visible: root.query !== ""
             anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
             textFormat: Text.PlainText
-            text: strings.t(parent.found ? "find.go" : "find.none")
+            text: root.summon >= 0 ? "" : strings.t(parent.found ? "find.go" : "find.none")
             color: Qt.alpha(Commons.Color.menu.text, 0.7)
             font { family: Style.font.family; pixelSize: Style.font.body }
           }

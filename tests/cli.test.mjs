@@ -40,8 +40,8 @@ test("help: one screen, and all about each command", () => {
   const d = desk(), h = d.ok(["help"])
   for (const a of [[], ["--help"], ["-h"]]) assert.equal(d.ok(a), h)
   for (const part of ["Observe", "Name", "Arrange", "Tidy & Undo"]) assert.match(h, new RegExp("^" + part + "$", "m"))
-  assert.ok(h.split("\n").length <= 36 && h.split("\n").every(l => l.length <= 84), "fits a screen")
-  for (const c of ["state", "name", "move", "swap", "focus", "compact", "apply", "undo", "tidy", "toggle"]) {
+  assert.ok(h.split("\n").length <= 44 && h.split("\n").every(l => l.length <= 84), "fits a screen")
+  for (const c of ["state", "name", "move", "swap", "focus", "compact", "apply", "undo", "tidy", "toggle", "save", "open", "saved"]) {
     assert.match(h, new RegExp("liftoff " + c)); assert.match(d.ok(["help", c]), new RegExp("^liftoff " + c)); assert.equal(d.ok([c, "--help"]), d.ok(["help", c]))
   }
   assert.match(d.ok(["help", "apply"]), /"swaps"[\s\S]*"beside"/)
@@ -180,12 +180,25 @@ test("focus: by number, name, window", () => {
   assert.match(d.run(["focus", "nothing"]).err, /No workspace is called/)
 })
 test("tidy: everything an agent needs, with and without rules", () => {
-  const d = desk({ 1: "Trading" }), c = d.json(["tidy", "context"])
-  assert.deepEqual(Object.keys(c), ["state", "rules", "recent_names", "plan_schema", "plan_example"])
-  assert.deepEqual(c.rules, { path: d.at("config/omarchy/liftoff-tidy.md"), exists: false, text: null }); assert.equal(c.state.workspaces[0].name, "Trading")
-  assert.match(d.ok(["tidy", "rules"]), /No tidy rules yet/); writeFileSync(c.rules.path, "# Mine\n")
-  assert.deepEqual(d.json(["tidy", "context"]).rules, { path: c.rules.path, exists: true, text: "# Mine\n" }); assert.equal(d.ok(["tidy", "rules"]), "# Mine\n"); assert.equal(d.ok(["rules"]), "# Mine\n")
+  const d = desk({ 1: "Trading" }), c = d.json(["tidy", "context"]), mine = d.at("config/omarchy/liftoff-tidy/default.md"), old = d.at("config/omarchy/liftoff-tidy.md")
+  assert.deepEqual(Object.keys(c), ["state", "rules", "base_rules", "template", "templates", "saved_workspaces", "recent_names", "plan_schema", "plan_example"])
+  assert.deepEqual(c.rules, { path: mine, exists: false, text: null }); assert.deepEqual(c.base_rules, c.rules); assert.equal(c.state.workspaces[0].name, "Trading"); assert.equal(c.template, null); assert.deepEqual(c.saved_workspaces, [])
+  assert.match(d.ok(["tidy", "rules"]), /No tidy rules yet/); writeFileSync(old, "# Mine\n")
+  assert.deepEqual(d.json(["tidy", "context"]).rules, { path: old, exists: true, text: "# Mine\n" }, "the older place"); assert.equal(d.ok(["tidy", "rules"]), "# Mine\n"); assert.equal(d.ok(["rules"]), "# Mine\n")
+  mkdirSync(d.at("config/omarchy/liftoff-tidy")); writeFileSync(mine, "# Newer\n"); assert.deepEqual(d.json(["tidy", "rules"]), { path: mine, exists: true, text: "# Newer\n" }); assert.ok(d.run(["tidy", "rules", "default"]).err.includes("liftoff-tidy/default.md"))
   assert.equal(d.ok(["tidy"]), d.ok(["help", "tidy"])); assert.match(d.run(["tidy", "up"]).err, /tidy context/)
+})
+test("tidy templates: three to start with, and your own, which go first", () => {
+  const d = desk(), dir = d.at("config/omarchy/liftoff-tidy"), l = () => d.json(["tidy", "templates"]).templates.map(t => [t.name, t.source])
+  assert.deepEqual(l(), [["by-app", "builtin"], ["by-project", "builtin"], ["focus", "builtin"]]); assert.ok(!existsSync(dir), "looking makes nothing")
+  mkdirSync(dir); writeFileSync(join(dir, "default.md"), "# Base\n"); writeFileSync(join(dir, "coding.md"), "# Coding\n\n- Editor left, tests right.\n"); writeFileSync(join(dir, "focus.md"), "My focus.\n"); writeFileSync(join(dir, "notes.txt"), "x")
+  assert.deepEqual(l(), [["coding", "user"], ["focus", "user"], ["by-app", "builtin"], ["by-project", "builtin"]])
+  assert.equal(d.json(["tidy", "templates"]).templates[0].description, "Editor left, tests right."); assert.equal(d.ok(["modes"]), d.ok(["tidy", "templates"]))
+  const c = d.json(["tidy", "context", "--template", "Focus"]); assert.deepEqual(c.template, { name: "focus", source: "user", path: join(dir, "focus.md"), text: "My focus.\n" }); assert.equal(c.base_rules.text, "# Base\n"); assert.equal(c.templates.length, 4)
+  assert.equal(d.json(["tidy", "context", "--template=by-project"]).template.source, "builtin"); assert.equal(d.json(["tidy", "context", "--template", "default"]).template, null)
+  assert.equal(d.ok(["tidy", "rules", "coding"]), "# Coding\n\n- Editor left, tests right.\n"); assert.ok(d.run(["tidy", "rules", "coding"]).err.includes("coding.md")); assert.match(d.ok(["tidy", "rules", "by app"]), /^# By app/)
+  const r = d.run(["tidy", "context", "--template", "codign"]); assert.equal(r.code, 2); assert.match(r.err, /Did you mean coding\? There are: coding, focus, by-app, by-project/)
+  assert.match(d.run(["tidy", "context", "--template", "../../x"]).err, /no template/); assert.match(d.run(["tidy", "templates", "--template", "focus"]).err, /goes with/)
 })
 test("toggle", () => { const d = desk(); d.ok(["toggle"]); assert.deepEqual(d.now().log, ['hl.dsp.global("liftoff:toggle")']) })
 test("many at once: no name is lost", async () => {

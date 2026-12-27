@@ -42,7 +42,8 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | `Super + Shift + 1` to `0` | move the window you point at to that workspace |
 | Two fingers sideways | go along a column at a time, with more workspaces than fit |
 | Double-click a title bar, or `F2` | name the workspace. Enter keeps it, Esc does not |
-| Type | find a window, or a workspace by its name; Enter goes there |
+| The bookmark on a title bar | save the workspace, to open it again another day |
+| Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and Enter opens it |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
@@ -50,6 +51,23 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 ### Workspace names
 
 A name stands beside the number in Grid and Strip; in Spread you can still search for it. It goes along when you rearrange workspaces, and goes away once the last window on it does. Hyprland's own workspace names, and your bar, are left as they are.
+
+### Saved workspaces
+
+Point above a workspace and click the bookmark. Its apps, the folders your terminals are in and the way it is all laid out are saved under its name. Close everything, log out, and when you need it again, swipe up, type the name and press Enter.
+
+```bash
+liftoff save 3 --as "Trading"          # or `liftoff save`, for the one in front
+liftoff open trading                   # opens all of it, or goes there if it is open
+liftoff saved                          # what you have; `liftoff saved rm trading` forgets one
+```
+
+Each is a small file in `~/.config/omarchy/liftoff/workspaces/` that you, or your agent, can edit or write from nothing: `liftoff help save` has the format. A few things to know:
+
+- A browser window is saved without its address, which cannot be seen from outside. Fill in `"url"` once and it opens right there. Web apps have theirs already.
+- Terminals open in their folder. An editor comes back with its files, and so do the likes of lazygit; other commands are not run again.
+- What was in a window, such as unsaved text or a shell's history, is not saved. Nor is anything that looks like a password or a token.
+- Putting windows in their places needs the Hyprland plugin and the dwindle layout.
 
 ## From the command line
 
@@ -63,6 +81,7 @@ liftoff move spotify 4                 # you stay where you are
 liftoff swap 2 5                       # names go along
 liftoff compact                        # 1, 4, 7 become 1, 2, 3
 liftoff undo                           # the last swap, compact or apply
+liftoff open trading                   # a saved workspace, windows and all
 ```
 
 Everything takes `--json`. It needs Python 3, and nothing beyond that.
@@ -75,9 +94,21 @@ Ask a coding agent to tidy your workspaces, and it can sort the windows and name
 mkdir -p ~/.claude/skills && ln -s ~/.config/omarchy/plugins/itskaitou.liftoff/skill ~/.claude/skills/liftoff
 ```
 
-Other agents have a skills folder of their own, or just tell yours to run `liftoff help`. The first time it asks you a few questions and writes down your rules in `~/.config/omarchy/liftoff-tidy.md`, which you can edit. `liftoff undo` puts everything back.
+Other agents have a skills folder of their own, or just tell yours to run `liftoff help`. The first time it asks you a few questions and writes down your rules in `~/.config/omarchy/liftoff-tidy/default.md`, which you can edit. `liftoff undo` puts everything back.
 
 An agent that tidies gets to see your window titles and the folders your terminals are in.
+
+### Tidy templates
+
+One set of rules does not fit every day. A template is a short file for one way of working: "tidy up for writing". Three come with Liftoff:
+
+| | |
+|---|---|
+| `by-project` | a workspace for each project, with its terminals, editor and browser windows |
+| `by-app` | code, web, comms and media each have their own |
+| `focus` | what you are working on in front, chat and media at the far end |
+
+Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` and so on, in plain words. Or arrange your desktop the way you like it and tell your agent to save that as a template. One with the name of a built-in takes its place. `liftoff tidy templates` lists them all, and your rules in `default.md` hold with any of them. Rules in the older `~/.config/omarchy/liftoff-tidy.md` still work.
 
 ## Make it yours
 

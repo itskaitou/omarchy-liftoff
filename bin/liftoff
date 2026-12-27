@@ -11,17 +11,23 @@ import fcntl
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 HOME = os.path.expanduser("~")
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state", "omarchy")
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or HOME + "/.config", "omarchy")
 NAMES = os.path.join(STATE, "liftoff-workspaces.json")
 UNDO = os.path.join(STATE, "liftoff-undo.json")
-RULES = os.path.join(CONFIG, "liftoff-tidy.md")
+TIDY = os.path.join(CONFIG, "liftoff-tidy")
+RULES = os.path.join(TIDY, "default.md")
+OLD_RULES = os.path.join(CONFIG, "liftoff-tidy.md")
+SAVED = os.path.join(CONFIG, "liftoff", "workspaces")
 LONGEST = 40
 SIDES = {"left": "l", "right": "r", "top": "u", "bottom": "d", "l": "l", "r": "r", "u": "u", "d": "d", "up": "u", "down": "d"}
 SAID = {"l": "left", "r": "right", "u": "top", "d": "bottom"}
@@ -33,6 +39,10 @@ class Oops(Exception):
     def __init__(self, text, code=1):
         super().__init__(text)
         self.code = code
+
+
+class Failed(Exception):
+    """It has been said already."""
 
 
 # ---- help
@@ -56,9 +66,15 @@ Arrange
   liftoff swap 2 5                        two workspaces trade numbers, names too
   liftoff compact [--dry-run]             close the gaps: 1, 4, 7 become 1, 2, 3
 
+Save
+  liftoff save [ws] [--as "Trading"]      keep its apps, folders and layout
+  liftoff open trading                    all of it again, or go there if it is open
+  liftoff saved [show|rm <name>]          what you have saved
+
 Tidy & Undo
-  liftoff tidy context --json             all an agent needs to plan a tidy
-  liftoff tidy rules                      how you like things arranged
+  liftoff tidy context [--template focus] --json   all an agent needs to plan a tidy
+  liftoff tidy templates                  ways to arrange: by-project, by-app, focus
+  liftoff tidy rules [template]           how you like things arranged
   liftoff apply [--dry-run] plan.json     moves and names in one go (- is stdin)
   liftoff undo [--dry-run]                take back the last apply, compact or swap
 
@@ -184,15 +200,79 @@ JSON Schema:
 Puts every window back on the workspace it was on before the last apply, compact or swap,
 and the names back as they were. Windows opened since stay where they are. Where tiles sat
 within a workspace is not kept. It goes back one step, and not across a logout.""",
-    "tidy": """liftoff tidy context [--json]   the desktop, your rules, your naming style and the plan format
-liftoff tidy rules              your rules: """ + RULES.replace(HOME, "~") + """
+    "save": """liftoff save [ws] [--as "<name>"] [--force] [--dry-run]
+
+Keeps a workspace, the one in front unless you say, to open again another day: which apps,
+the folders of terminals, the addresses of web apps, and where each window sits. Under its
+name, or the one you give with --as, which an unnamed workspace then gets too. Saving the
+same name again replaces it. Two names that come to the same file need --force.
+
+  liftoff save
+  liftoff save 3 --as "Morning trading"
+
+It goes in """ + SAVED.replace(HOME, "~") + """/<slug>.json, which you can
+edit or write yourself:
+
+  {
+    "name": "Trading",
+    "layout": {
+      "split": "h", "ratio": 0.6,
+      "a": {"kind": "webapp", "url": "https://example.com/charts"},
+      "b": {"split": "v", "ratio": 0.5,
+            "a": {"kind": "terminal", "cwd": "~/Projects/bot", "cmd": ["nvim", "main.py"]},
+            "b": {"kind": "browser", "url": "https://news.ycombinator.com"}}
+    },
+    "floating": [{"kind": "app", "exec": ["omacalc"], "x": 0.7, "y": 0.6, "w": 0.2, "h": 0.3}]
+  }
+
+  split   "h" is a left of b, "v" is a above b; ratio is the share of a
+  kind    terminal: cwd, cmd, app      webapp: url, app      browser: url, app
+          app: exec, cwd
+  x y w h shares of the screen, for floating windows
+  class   of the window, if it cannot be guessed; title is only for you to read
+
+A browser window is saved without its address, which cannot be seen from outside: fill in
+"url". Of what runs in a terminal only editors, with their files, and the likes of lazygit
+are kept. Nothing from the environment is saved, nor options that look like a secret.""",
+    "open": """liftoff open <name> [--ws N] [--new] [--no-focus] [--wait SECONDS] [--dry-run]
+
+Opens a saved workspace: starts its apps on a free workspace, puts each where it was, and
+names it. If it is open already, goes there instead. The pointer stays.
+
+  liftoff open trading
+  liftoff open trading --ws 4
+  liftoff open trading --dry-run        the commands it would run
+
+  --new        one more, also if it is open; it is called "Trading 2"
+  --no-focus   you stay where you are
+  --wait       how long to give a window that is slow to come, 15 seconds unless you say
+
+Places need Liftoff's Hyprland plugin and the dwindle layout. Without them the windows come
+to the workspace all the same, where Hyprland puts them.
+
+JSON: action (opened or focused), workspace, arranged, windows[] with address and note""",
+    "saved": """liftoff saved                    all of them, and which are open
+liftoff saved show <name>        what is in it, and its file
+liftoff saved rm <name>          forget it; open windows stay
+
+  liftoff saved --json | jq -r '.saved[].slug'""",
+    "tidy": """liftoff tidy context [--template NAME] [--json]   the desktop, your rules and the plan format
+liftoff tidy templates                            ways to arrange things, yours and three to start with
+liftoff tidy rules [NAME]                         your rules, or a template
 
 Tidying is for an agent to do: it reads the context, plans, and runs `liftoff apply`.
+Your rules hold in any case: """ + RULES.replace(HOME, "~") + """
+A template is for one way of working, and goes before them. by-project, by-app and focus are
+there. Your own is a file next to the rules, like coding.md, with what it is for on the first
+line. One called by-app.md takes the place of that one.
 
 JSON of `tidy context`:
-  state         as `liftoff state --json`
-  rules         path, exists, text or null
-  recent_names  names typed in the overview lately, newest first
+  state             as `liftoff state --json`
+  base_rules        path, exists, text or null (also as rules)
+  template          name, source, path, text of the one asked for, or null
+  templates         name, source, description, path of all
+  saved_workspaces  name, slug, windows, apps, open (on which workspace, or null)
+  recent_names      names typed in the overview lately, newest first
   plan_schema, plan_example  what `liftoff apply` takes""",
     "toggle": """liftoff toggle
 
@@ -201,10 +281,15 @@ Opens or closes the overview. For a key of your own, in ~/.config/hypr/bindings.
 }
 ALIASES = {
     "rename": "name", "title": "name", "label": "name", "ls": "state", "list": "state", "status": "state", "windows": "state",
-    "workspaces": "state", "go": "focus", "goto": "focus", "jump": "focus", "mv": "move", "pack": "compact", "open": "toggle",
+    "workspaces": "state", "go": "focus", "goto": "focus", "jump": "focus", "mv": "move", "pack": "compact",
     "close": "toggle", "show": "toggle", "context": "tidy", "rules": "tidy", "revert": "undo", "rm-name": "name", "unname": "name",
     "clear-name": "name",
+    "launch": "open", "restore": "open", "load": "open", "summon": "open", "store": "save", "bookmark": "save", "ls-saved": "saved", "list-saved": "saved",
+    "rm-saved": "saved", "templates": "tidy", "modes": "tidy", "template": "tidy",
 }
+# What else some of those stand for.
+MORE = {"context": ["context"], "rules": ["rules"], "templates": ["templates"], "modes": ["templates"], "template": ["templates"], "rm-saved": ["rm"],
+        "rm-name": ["--clear"], "unname": ["--clear"], "clear-name": ["--clear"]}
 NO_RULES = "No tidy rules yet: {}\nAn agent can draft them with you, from `liftoff tidy context`. Things to say there: which\napp or project belongs where, how many windows per workspace, how to name, what to leave alone."
 
 
@@ -260,12 +345,14 @@ def renumber_lua(a, b):
 
 def move_lua(window, ws, beside=None, side=None):
     s = f'hl.dispatch(hl.dsp.window.move({{ workspace = "{ws}", follow = false, window = "address:{window}" }})) '
-    if beside:
-        s += ('do local p, key = hl.plugin and hl.plugin.liftoff, "dwindle.use_active_for_splits" local off = hl.get_config(key) == false '
-              "if off then hl.config({ dwindle = { use_active_for_splits = true } }) end "
-              f'if p and p.place then pcall(p.place, "{window[2:]}", "{beside[2:]}", "{side}") end '
-              "if off then hl.config({ dwindle = { use_active_for_splits = false } }) end end ")
-    return s
+    return s + (place_lua(window, beside, side) if beside else "")
+
+
+def place_lua(window, beside, side):
+    return ('do local p, key = hl.plugin and hl.plugin.liftoff, "dwindle.use_active_for_splits" local off = hl.get_config(key) == false '
+            "if off then hl.config({ dwindle = { use_active_for_splits = true } }) end "
+            f'if p and p.place then pcall(p.place, "{window[2:]}", "{beside[2:]}", "{side}") end '
+            "if off then hl.config({ dwindle = { use_active_for_splits = false } }) end end ")
 
 
 class Desk:
@@ -391,9 +478,9 @@ def write_names(desk, names):
 
 
 @contextlib.contextmanager
-def alone():
+def alone(what="cli"):
     """One liftoff at a time changes things."""
-    with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"liftoff-cli-{os.getuid()}.lock"), "w") as f:
+    with open(os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), f"liftoff-{what}-{os.getuid()}.lock"), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
@@ -557,40 +644,55 @@ def processes():
     return out
 
 
-def cwd(pid, table, kids, shared):
-    """Where a window is working: for a terminal, where the shell in it is, or what runs in that."""
-    def at(p):
-        try:
-            return os.readlink(f"/proc/{p}/cwd")
-        except OSError:
-            return None
-    shells, queue = [], [pid]
+def children(table):
+    kids = {}
+    for p, (parent, _, _) in table.items():
+        kids.setdefault(parent, []).append(p)
+    return kids
+
+
+def is_shell(name):
+    return name.lstrip("-") in ("bash", "zsh", "fish", "sh", "dash", "nu", "ksh", "elvish", "xonsh")
+
+
+def place_of(pid):
+    try:
+        return os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        return None
+
+
+def shells(pid, table, kids):
+    found, queue = [], [pid]
     while queue:
         for c in kids.get(queue.pop(0), []):
-            if table[c][1].lstrip("-") in ("bash", "zsh", "fish", "sh", "dash", "nu", "ksh", "elvish", "xonsh"):
-                shells.append(c)
-            else:
-                queue.append(c)
-    if shared or len(shells) > 1:
+            (found if is_shell(table[c][1]) else queue).append(c)
+    return found
+
+
+def front(pid, table, kids):
+    """What runs in the shell of a terminal, or None if that is only waiting for you."""
+    root = next(iter(shells(pid, table, kids)), None)
+    p = target = table[root][2] if root else 0
+    while p > 0 and p in table and p != root:
+        p = table[p][0]
+    return target if root and p == root and target != root else None
+
+
+def cwd(pid, table, kids, shared):
+    """Where a window is working: for a terminal, where the shell in it is, or what runs in that."""
+    found = shells(pid, table, kids)
+    if shared or len(found) > 1:
         return None  # one process for several windows or tabs: no telling which
-    def under(root, target):
-        p = target
-        while p > 0 and p in table:
-            if p == root:
-                return True
-            p = table[p][0]
-        return False
-    if shells:
-        front = table[shells[0]][2]
-        return (at(front) if front > 0 and under(shells[0], front) else None) or at(shells[0])
-    return at(pid)
+    if found:
+        inner = front(pid, table, kids)
+        return (place_of(inner) if inner else None) or place_of(found[0])
+    return place_of(pid)
 
 
 def state(desk, names):
     table = processes()
-    kids = {}
-    for p, (parent, _, _) in table.items():
-        kids.setdefault(parent, []).append(p)
+    kids = children(table)
     pids = [c["pid"] for c in desk.windows.values()]
     where = {m["id"]: m["name"] for m in desk.monitors}
     count = {}
@@ -819,33 +921,933 @@ def do_undo(args, o):
             os.unlink(UNDO)
 
 
-def rules():
+# ---- saved workspaces
+#
+# One JSON file each, made to be read and edited by hand. The layout is a tree: a split
+# has a side "a" and a side "b", a leaf is a window and how to start it.
+
+TERMINALS = {"foot": "foot", "footclient": "foot", "alacritty": "alacritty", "kitty": "kitty", "ghostty": "ghostty", "wezterm": "wezterm",
+             "wezterm-gui": "wezterm", "st": "st", "xterm": "xterm"}
+# Part of the path of its program -> what starts it.
+CHROMIUMS = {"brave": ("brave", "brave-browser"), "google/chrome": ("google-chrome-stable", "google-chrome"), "chromium": ("chromium", "chromium-browser"),
+             "msedge": ("microsoft-edge-stable", "microsoft-edge"), "vivaldi": ("vivaldi", "vivaldi-stable"), "helium": ("helium", "helium-browser")}
+FIREFOXES = ("firefox", "librewolf", "zen-browser", "zen", "waterfox")
+EDITORS = ("nvim", "vim", "vi", "hx", "helix", "nano", "micro", "emacs", "kak")
+TUIS = ("lazygit", "lazydocker", "gitui", "tig", "btop", "htop", "top", "nvtop", "yazi", "ranger", "nnn", "lf", "k9s", "ncdu", "bluetui", "impala", "wiremix", "cava", "ncspot", "spotify_player")
+KINDS = ("terminal", "webapp", "browser", "app")
+SECRET = re.compile(r"token|secret|passw|passphrase|\bpwd\b|api[-_]?key|access[-_]?key|private[-_]?key|\bauth\b|authoriz|oauth|bearer|credential|cookie|signature|\bsig\b", re.I)
+LOOKS_SECRET = re.compile(r"\b(sk|pk|rk)[-_][\w-]{12,}|\bgh[a-z]_\w{16,}|github_pat_\w+|\bglpat-|\bxox[a-z]-|\bA[KS]IA[A-Z0-9]{12,}|\beyJ[\w-]{10,}\.|(?<![\w/.-])(?=[\w+-]*\d)(?=[\w+-]*[a-z])(?=[\w+-]*[A-Z])[\w+-]{32,}={0,2}(?![\w/.-])")
+
+
+def slug(name):
+    n = clean(name)
+    return re.sub(r"[\W_]+", "-", n.lower()).strip("-") or "-".join(f"{ord(c):x}" for c in n[:12])
+
+
+def tilde(path):
+    return "~" + path[len(HOME):] if path == HOME or path.startswith(HOME + "/") else path
+
+
+def secret(text):
+    return bool(SECRET.search(text) or LOOKS_SECRET.search(text))
+
+
+def clean_url(url):
+    """Without a login in it, and without parameters that look like a key."""
     try:
-        with open(RULES, encoding="utf-8") as f:
+        u = urllib.parse.urlsplit(url)
+        host = u.netloc.rpartition("@")[2]
+        query = "&".join(p for p in u.query.split("&") if p and not secret(urllib.parse.unquote(p)))
+        return urllib.parse.urlunsplit((u.scheme, host, u.path, query, "" if secret(urllib.parse.unquote(u.fragment)) else u.fragment))
+    except ValueError:
+        return None
+
+
+def clean_args(args):
+    """What a program was started with, less anything that looks like a secret; and whether there was any."""
+    out, skip, found = [], False, False
+    for a in args:
+        if skip and not a.startswith("-"):
+            skip = False
+            continue
+        skip = False
+        flag, eq, value = a.partition("=")
+        if a.startswith("--password-store="):  # which keyring, not a password
+            out.append(a)
+        elif re.match(r"[a-z][a-z0-9+.-]*://", value if eq and a.startswith("-") else a, re.I):
+            url = clean_url(value if eq and a.startswith("-") else a)
+            if url and not LOOKS_SECRET.search(url):
+                out.append(flag + "=" + url if eq and a.startswith("-") else url)
+            else:
+                found = True
+        elif secret(a) and not (a.startswith("/") and not LOOKS_SECRET.search(a)):
+            found = True
+            skip = a.startswith("-") and not eq
+        else:
+            out.append(a)
+    return out, found
+
+
+def argv(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", encoding="utf-8", errors="replace") as f:
+            a = f.read().rstrip("\0").split("\0")
+    except OSError:
+        return []
+    # Chromium writes its own over it, as one long line.
+    return a[0].split(" ") if len(a) == 1 and " " in a[0] and not os.path.exists(a[0]) else a if a[0] else []
+
+
+_entries = None
+
+
+def entries():
+    """The apps there are, by their .desktop files: id, class, command."""
+    global _entries
+    if _entries is None:
+        _entries = []
+        share = [os.environ.get("XDG_DATA_HOME") or HOME + "/.local/share", *(os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"), "/var/lib/flatpak/exports/share"]
+        for d in dict.fromkeys(share):
+            with contextlib.suppress(OSError):
+                for f in sorted(os.listdir(d + "/applications")):
+                    if not f.endswith(".desktop"):
+                        continue
+                    with contextlib.suppress(OSError, ValueError, IndexError):
+                        with open(f"{d}/applications/{f}", encoding="utf-8", errors="replace") as h:
+                            main = h.read().split("[Desktop Entry]", 1)[1].split("\n[", 1)[0]
+                        keys = dict(re.findall(r"^(\w+)\s*=\s*(.*?)\s*$", main, re.M))
+                        run = [a for a in shlex.split(keys.get("Exec", "")) if not re.fullmatch(r"%[a-zA-Z]", a) and not a.startswith("@@")]
+                        if run:
+                            _entries.append({"id": f[:-8], "class": keys.get("StartupWMClass", ""), "exec": run})
+    return _entries
+
+
+def by_class(cls):
+    low = cls.lower()
+    if not low:
+        return None
+    for fits in (lambda e: e["class"].lower() == low, lambda e: e["id"].lower() == low, lambda e: e["id"].lower().rpartition(".")[2] == low):
+        for e in entries():
+            if fits(e):
+                return e["exec"]
+    return None
+
+
+def first(names):
+    return next((n for n in names if shutil.which(n)), names[0])
+
+
+def page(url):
+    """How Chromium puts the address of a web app in the class of its window."""
+    u = urllib.parse.urlsplit(url)
+    return ((u.hostname or "") + "_" + (u.path or "/")).replace("/", "_")
+
+
+def web(c, args, shared, app, before):
+    """A web app's window, or None if this is a browser's own."""
+    m = re.fullmatch(r"[A-Za-z]+-(.+)-(Default|Guest_Profile|Profile_[0-9]+)", c["class"])
+    own = [a[6:] for a in args if a.startswith("--app=")]
+    if not m and not own:
+        return None
+    at, profile = m.groups() if m else ("", "Default")
+    where = [a for a in args if a.startswith("--user-data-dir=")] if own else []  # a browser of its own
+    if profile != "Default":
+        where.append("--profile-directory=" + profile.replace("_", " "))
+    spec = {"kind": "webapp", "app": app}
+    if re.fullmatch(r"[a-p]{32}", at):
+        return {**spec, "url": None, "args": [*where, "--app-id=" + at]}, None
+    known = own[-1:] if own and (page(own[-1]) == at or not shared) else []
+    known = known or [u for u in before if page(u) == at]
+    known = known or [a for e in entries() for a in (x.removeprefix("--app=") for x in e["exec"][1:]) if re.match(r"https?://", a) and page(a) == at]
+    note = None
+    if known:
+        url = clean_url(known[0])
+    elif "_" in at:
+        host, _, path = at.partition("_")
+        local = re.fullmatch(r"localhost|[\d.]+", host)
+        url = ("http://" if local else "https://") + host + re.sub("^_", "/", path).replace("_", "/")
+        note = f"The address {url} is read off the window" + (", without its port" if local else "") + ": check it."
+    else:
+        return None
+    return {**spec, "url": url, **({"args": where} if where else {})}, note
+
+
+def running(pid, table, kids):
+    """The program in a terminal, if it is one to start again: an editor with its files, or the likes of lazygit."""
+    root, found = pid, front(pid, table, kids)
+    if not found:
+        direct = kids.get(root, [])
+        found = direct[0] if len(direct) == 1 and not is_shell(table[direct[0]][1]) else None
+    args = argv(found) if found else []
+    if args and os.path.basename(args[0]).startswith("python") and len(args) > 1:
+        args = args[1:]
+    name = os.path.basename(args[0]) if args else ""
+    if name in EDITORS:
+        at = place_of(found) or "/"
+        return [name, *(a for a in args[1:] if not a.startswith(("-", "+")) and not LOOKS_SECRET.search(a) and os.path.exists(os.path.join(at, a)))]
+    return [name] if name in TUIS else None
+
+
+def describe_window(c, table, kids, shared, before):
+    """How to start a window like this one again, and what to know about that. before: the addresses
+    of web apps in what was saved last."""
+    args, cls = argv(c["pid"]), c["class"]
+    program = args[0] if args else ""
+    base, name = {"class": cls, "title": "" if secret(c["title"]) else short(c["title"], 80)}, os.path.basename(program)
+    term = TERMINALS.get(name) or TERMINALS.get(table.get(c["pid"], (0, "", 0))[1]) or TERMINALS.get(cls.lower())
+    if term:
+        at = cwd(c["pid"], table, kids, shared)
+        cmd = None if shared else running(c["pid"], table, kids)
+        return {"kind": "terminal", "app": term, "cwd": tilde(at) if at else "~", **({"cmd": cmd} if cmd else {}), **base}, \
+            None if at else f"Which folder {cls} \"{short(c['title'], 30)}\" is in cannot be told: it will open at home."
+    low = program.lower()
+    family = next((names for part, names in CHROMIUMS.items() if part in low), None) if "electron" not in low else None
+    if family:
+        found = web(c, args, shared, first(family), before)
+        if found:
+            return {**found[0], **base}, found[1]
+        keep = [a for a in args if a.startswith("--user-data-dir=")]
+        return {"kind": "browser", "app": first(family), "url": None, **({"args": keep} if keep else {}), **base}, None
+    if name.removesuffix("-bin") in FIREFOXES or cls.lower() in FIREFOXES:
+        return {"kind": "browser", "app": name.removesuffix("-bin") if shutil.which(name.removesuffix("-bin")) else first(FIREFOXES), "url": None, **base}, None
+
+    run, lost, note = None, False, None
+    code = any(re.fullmatch(r"-(c|e|lc|ic)|--eval|--command", a) for a in args[1:]) or any("\n" in a or len(a) > 1000 for a in args)
+    if program and not code and "/.mount_" not in program and not program.startswith("/app/") and shutil.which(program):
+        rest, lost = clean_args(args[1:])
+        rest = [a for a in rest if a not in ("--gapplication-service", "--no-startup-window", "--background", "--hidden", "--daemon")]
+        run = [name if os.path.dirname(shutil.which(name) or "") in ("/usr/bin", "/bin", "/usr/local/bin") and os.path.realpath(shutil.which(name)) == os.path.realpath(program) else program, *rest]
+    elif by_class(cls):
+        run, lost = clean_args(by_class(cls))
+    if lost:
+        note = f"{cls}: left out something that looks like a secret."
+    if not run:
+        note = f"How to start {cls or 'a window'} cannot be told: put it in \"exec\"."
+    at = place_of(c["pid"]) if run else None
+    return {"kind": "app", "exec": run, **({"cwd": tilde(at)} if at and at not in (HOME, "/") and os.path.isdir(at) else {}), **base}, note
+
+
+def area_of(m):
+    """The part of a monitor windows can have."""
+    turned, r, k = m.get("transform", 0) % 2, m.get("reserved") or [0, 0, 0, 0], m.get("scale") or 1
+    w, h = (m["height"], m["width"]) if turned else (m["width"], m["height"])
+    return m.get("x", 0) + r[0], m.get("y", 0) + r[1], w / k - r[0] - r[2], h / k - r[1] - r[3]
+
+
+def hole(area, rects):
+    """What is left of it: where the tile of a fullscreen window is."""
+    x, y, w, h = area
+    xs = sorted({x, x + w, *(v for r in rects for v in (r[0], r[0] + r[2]))})
+    ys = sorted({y, y + h, *(v for r in rects for v in (r[1], r[1] + r[3]))})
+    free = [(a, c, b, d) for a, b in zip(xs, xs[1:]) for c, d in zip(ys, ys[1:]) if b - a > 40 and d - c > 40
+            and not any(r[0] < (a + b) / 2 < r[0] + r[2] and r[1] < (c + d) / 2 < r[1] + r[3] for r in rects)]
+    if not free:
+        return area
+    a, c, b, d = min(f[0] for f in free), min(f[1] for f in free), max(f[2] for f in free), max(f[3] for f in free)
+    return a, c, b - a, d - c
+
+
+def tree(tiles):
+    """[(rectangle, leaf)] -> the splits that make it. Of columns side by side the outer one is split
+    off first, so that every split can be set by a window right next to it."""
+    if len(tiles) == 1:
+        return tiles[0][1]
+    for i, split in enumerate("hv"):
+        row = sorted(tiles, key=lambda t: t[0][i])
+        lo, hi = row[0][0][i], max(r[i] + r[i + 2] for r, _ in row)
+        for n in range(1, len(row)):
+            end, start = max(r[i] + r[i + 2] for r, _ in row[:n]), row[n][0][i]
+            if end <= start + 2 and hi > lo:
+                return {"split": split, "ratio": round(((end + start) / 2 - lo) / (hi - lo), 4), "a": tree(row[:n]), "b": tree(row[n:])}
+    row = sorted(tiles, key=lambda t: t[0][:2])  # they overlap: not tiles as we know them
+    return {"split": "h", "ratio": round(1 / len(row), 4), "a": tree(row[:1]), "b": tree(row[1:])}
+
+
+def leaves(node):
+    if not node:
+        return []
+    return [*leaves(node["a"]), *leaves(node["b"])] if "split" in node else [node]
+
+
+def every(saved):
+    """All its windows, tabs behind others too, in the order they are started."""
+    return [w for leaf in [*leaves(saved.get("layout")), *(saved.get("floating") or [])] for w in (leaf, *(leaf.get("tabs") or []))]
+
+
+def capture(desk, ws, before=()):
+    """The layout and the floating windows of a workspace, and what to say about them."""
+    table = processes()
+    kids = children(table)
+    pids = [c["pid"] for c in desk.windows.values()]
+    here = {a: c for a, c in desk.windows.items() if c["workspace"]["id"] == ws}
+    monitor = next((m for m in desk.monitors if m["name"] == desk.exist.get(ws)), desk.monitors[0])
+    area, notes, specs, behind = area_of(monitor), [], {}, set()
+    for a, c in here.items():
+        specs[a], note = describe_window(c, table, kids, pids.count(c["pid"]) > 1, before)
+        if note:
+            notes.append(note)
+    for a, c in here.items():
+        group = [t for t in c.get("grouped", []) if t in here]
+        if len(group) > 1 and a == next((t for t in group if not here[t].get("hidden")), group[0]):
+            specs[a]["tabs"] = [specs[t] for t in group if t != a]
+            behind.update(t for t in group if t != a)
+    front_ = {a: c for a, c in here.items() if a not in behind}
+    rects = {a: (*c["at"], *c["size"]) for a, c in front_.items() if not c["floating"] and not c["fullscreen"]}
+    for a, c in front_.items():
+        if not c["floating"] and c["fullscreen"]:
+            rects[a] = hole(area, list(rects.values()))
+    floating = [{**specs[a], "x": round((c["at"][0] - area[0]) / area[2], 4), "y": round((c["at"][1] - area[1]) / area[3], 4), "w": round(c["size"][0] / area[2], 4), "h": round(c["size"][1] / area[3], 4)}
+                for a, c in front_.items() if c["floating"]]
+    return tree([(rects[a], specs[a]) for a in rects]) if rects else None, floating, notes
+
+
+def say_window(w):
+    if w["kind"] == "terminal":
+        cmd = w.get("cmd")
+        return " ".join(p for p in (w.get("app") or "terminal", w.get("cwd") or "", "(" + (cmd if isinstance(cmd, str) else shlex.join(cmd)) + ")" if cmd else "") if p)
+    if w["kind"] in ("webapp", "browser") and w.get("url"):
+        return re.sub(r"^https?://(www\.)?|/$", "", w["url"])
+    if w["kind"] == "webapp":
+        return w.get("title") or "web app"
+    if w["kind"] == "browser":
+        return (w.get("app") or "browser") + " (new window)"
+    run = w.get("exec")
+    return os.path.basename((shlex.split(run) if isinstance(run, str) else run)[0]) if run else (w.get("class") or "?") + " (no command)"
+
+
+def check_saved(d, stem):
+    """What a file says, made whole, or what is wrong with it: these are written by hand too."""
+    def bad(where, what):
+        raise Oops(f"{stem}.json: {where} {what}. `liftoff help save` has the format.")
+
+    def window(w, where):
+        if not isinstance(w, dict):
+            bad(where, "should be a window or a split")
+        w = dict(w)
+        w.setdefault("kind", "app" if w.get("exec") else "webapp" if w.get("url") else "terminal")
+        if w["kind"] not in KINDS:
+            bad(where + ".kind", "is one of " + ", ".join(KINDS))
+        for k in ("app", "cwd", "url", "class", "title"):
+            if w.get(k) is not None and not isinstance(w[k], str):
+                bad(f"{where}.{k}", "should be text")
+        for k in ("exec", "cmd", "args"):
+            v = w.get(k)
+            if v is not None and not (isinstance(v, str) and k != "args") and not (isinstance(v, list) and all(isinstance(a, str) for a in v)):
+                bad(f"{where}.{k}", "should be a list of text")
+        if w.get("url") and not re.match(r"(https?|file)://|about:", w["url"], re.I):
+            bad(where + ".url", "should start with https://")
+        if w.get("tabs") is not None:
+            if not isinstance(w["tabs"], list):
+                bad(where + ".tabs", "should be a list of windows")
+            w["tabs"] = [window(t, f"{where}.tabs[{i}]") for i, t in enumerate(w["tabs"])]
+        return w
+
+    def node(n, where):
+        if not isinstance(n, dict) or "split" not in n:
+            return window(n, where)
+        split = {"h": "h", "v": "v", "horizontal": "h", "vertical": "v"}.get(n["split"]) if isinstance(n["split"], str) else None
+        ratio = n.get("ratio", 0.5)
+        if not split:
+            bad(where + ".split", 'is "h", side by side, or "v", one above the other')
+        if not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or not 0 < ratio < 1:
+            bad(where + ".ratio", "is the share of a, between 0 and 1")
+        return {"split": split, "ratio": ratio, "a": node(n.get("a"), where + ".a"), "b": node(n.get("b"), where + ".b")}
+
+    if not isinstance(d, dict):
+        bad("it", "should be an object")
+    floating = d.get("floating") or []
+    if not isinstance(floating, list):
+        bad("floating", "should be a list of windows")
+    out = {**d, "name": check_name(d.get("name")) or stem, "slug": stem, "layout": node(d["layout"], "layout") if d.get("layout") else None, "floating": []}
+    for i, w in enumerate(floating):
+        w = window(w, f"floating[{i}]")
+        for k in "xywh":
+            if k in w and (not isinstance(w[k], (int, float)) or isinstance(w[k], bool)):
+                bad(f"floating[{i}].{k}", "is a share of the screen, like 0.25")
+        out["floating"].append(w)
+    if not every(out):
+        bad("it", "has no windows")
+    return out
+
+
+def saved_path(s):
+    return os.path.join(SAVED, s + ".json")
+
+
+def load_saved(stem):
+    try:
+        with open(saved_path(stem), encoding="utf-8") as f:
+            return check_saved(json.load(f), stem)
+    except ValueError as e:
+        raise Oops(f"{saved_path(stem)} is not JSON: {e}") from None
+    except OSError as e:
+        raise Oops(f"Could not read {saved_path(stem)}: {e.strerror}") from None
+
+
+def saved_stems():
+    try:
+        return sorted(f[:-5] for f in os.listdir(SAVED) if f.endswith(".json") and not f.startswith("."))
+    except OSError:
+        return []
+
+
+def live(names, name):
+    """The workspace that has this name now."""
+    return next((n for n, v in sorted(names.items()) if v.lower() == name.lower()), None)
+
+
+def saved_list(names):
+    out = []
+    for s in saved_stems():
+        try:
+            d = load_saved(s)
+            out.append({"name": d["name"], "slug": s, "windows": len(every(d)), "apps": [say_window(w) for w in every(d)], "open": live(names, d["name"]), "path": saved_path(s)})
+        except Oops as e:
+            out.append({"name": s, "slug": s, "windows": 0, "apps": [], "open": None, "path": saved_path(s), "error": str(e)})
+    return out
+
+
+def find_saved(spec):
+    """Its file, by name, whole or in part."""
+    stems, low = saved_stems(), clean(spec).lower()
+    if not low:
+        raise Oops("Which one? `liftoff saved` lists them.", 2)
+    name = {}
+    for s in stems:
+        name[s] = clean(read(saved_path(s)).get("name")).lower() or s
+    found = [s for s in stems if name[s] == low] or [s for s in stems if s in (low, slug(spec))] or [s for s in stems if low in name[s] or low in s]
+    if len(found) == 1:
+        return found[0]
+    if found:
+        raise Oops(f"\"{clean(spec)}\" fits more than one saved workspace: " + ", ".join(found))
+    near = difflib.get_close_matches(slug(spec), stems, 1, 0.5)
+    raise Oops(f"No saved workspace is called \"{clean(spec)}\"." + (f" Did you mean {near[0]}?" if near else "") + (" There are: " + ", ".join(stems) if stems else " `liftoff save` makes one."))
+
+
+def do_save(args, o):
+    with alone():
+        desk = Desk()
+        names = read_names(desk)
+        ws = workspace(" ".join(args), names) if args else desk.current
+        called = names.get(ws)
+        name = check_name(o["as"]) if o["as"] is not None else called
+        if not any(c["workspace"]["id"] == ws for c in desk.windows.values()):
+            raise Oops(f"Workspace {ws} has no windows to save.")
+        if not name:
+            raise Oops(f"Workspace {ws} has no name yet. Give it one: liftoff save {ws} --as \"Trading\"", 2)
+        stem = slug(name)
+        path, old = saved_path(stem), read(saved_path(stem))
+        if old and clean(old.get("name") or name).lower() != name.lower() and not o["force"]:
+            raise Oops(f"\"{name}\" would take the place of \"{clean(old['name'])}\", both are {stem}.json. Use another name, or --force.")
+        # Addresses in the file already, filled in by someone or known from then, are worth keeping.
+        had = []
+        with contextlib.suppress(Oops):
+            had = [w for w in every(check_saved(old, stem)) if w.get("url")] if old else []
+        layout, floating, notes = capture(desk, ws, [w["url"] for w in had if w["kind"] == "webapp"])
+        data = {"name": name, "slug": stem, "version": 1, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "layout": layout, "floating": floating}
+        given = [w for w in had if w["kind"] == "browser"]
+        for w in every(data):
+            again = next((g for g in given if g.get("app") == w.get("app")), None) if w["kind"] == "browser" else None
+            if again:
+                w["url"] = again["url"]
+                given.remove(again)
+        blank = [w for w in every(data) if w["kind"] == "browser" and not w["url"]]
+        if blank:
+            notes.append(f"{'A browser window opens' if len(blank) == 1 else 'Browser windows open'} empty. Fill in \"url\" in the file to go straight to a site.")
+        if not o["dry-run"]:
+            write(path, data)
+            if not called and o["as"] is not None:
+                write_names(desk, {**names, ws: name})
+    if o["json"]:
+        show({"ok": True, "action": "updated" if old else "created", "dry_run": o["dry-run"], "workspace": ws, "path": path, "notes": notes, "saved": data})
+        return
+    n = len(every(data))
+    print(f"{'Would save' if o['dry-run'] else 'Saved again,' if old else 'Saved'} {name}: {n} window{'s' if n > 1 else ''}, in {tilde(path)}")
+    print("\n".join(["  " + say_window(w) for w in every(data)] + notes + ([] if o["dry-run"] else [f"Next time: liftoff open {stem}"])))
+
+
+def do_saved(args, o):
+    what = args.pop(0).lower() if args else "list"
+    if what not in ("list", "ls", "show", "rm", "remove", "delete"):
+        args, what = [what, *args], "show"
+    if what in ("list", "ls"):
+        few(args, 0, "saved")
+        names = {}
+        with contextlib.suppress(Oops):  # the files are there without Hyprland too
+            names = read_names(Desk())
+        found = saved_list(names)
+        if o["json"]:
+            show({"path": SAVED, "saved": found})
+        elif not found:
+            print('No saved workspaces yet. Save this one: liftoff save --as "Trading"')
+        for s in found if not o["json"] else ():
+            n = s["windows"]
+            print(f"{s['name']}" + (f"  ({s['slug']})" if s["slug"] != s["name"].lower() else "") + (f"  open on {s['open']}" if s["open"] else ""))
+            print("    " + (s["error"] if s.get("error") else f"{n} window{'s' if n > 1 else ''}: " + short(", ".join(s["apps"]), 100)))
+        return
+    if not args:
+        raise Oops(f"Which one? liftoff saved {what} trading", 2)
+    stem = find_saved(" ".join(args))
+    path = saved_path(stem)
+    if what == "show":
+        d = load_saved(stem)
+        if o["json"]:
+            show({"path": path, "saved": d})
+        else:
+            print(d["name"], tilde(path), *("  " + say_window(w) for w in every(d)), sep="\n")
+        return
+    name = clean(read(path).get("name")) or stem
+    os.unlink(path)
+    if o["json"]:
+        show({"ok": True, "action": "removed", "name": name, "slug": stem, "path": path})
+    else:
+        print(f"Forgot {name}. Windows that are open stay.")
+
+
+# ---- opening one
+
+def starting(w):
+    """The command for a window, the folder to do it in, and what is in the way of that."""
+    kind, at = w["kind"], os.path.expanduser(w.get("cwd") or "~")
+    note = None
+    if not os.path.isdir(at):
+        at, note = HOME, f"{w['cwd']} is not there any more: at home instead."
+    if kind == "terminal":
+        app, cls, cmd = w.get("app") or "xdg-terminal-exec", w.get("class") or "", w.get("cmd")
+        named = cls if cls and app.lower() not in cls.lower() else None  # a class of its own may have window rules
+        shell = os.environ.get("SHELL") or "bash"
+        # In a shell, as it was, which is still there when the program ends.
+        run = [shell, "-ic", (cmd if isinstance(cmd, str) else shlex.join(cmd)) + "; exec " + shlex.quote(shell)] if cmd else []
+        how = {"foot": ["--working-directory=" + at, *(["--app-id=" + named] if named else [])],
+               "alacritty": ["--working-directory", at, *(["--class", named] if named else []), *(["-e"] if run else [])],
+               "kitty": ["--directory", at, *(["--class", named] if named else [])],
+               "ghostty": ["--working-directory=" + at, *(["--class=" + named] if named else []), *(["-e"] if run else [])],
+               "wezterm": ["start", "--cwd", at, *(["--class", named] if named else []), *(["--"] if run else [])],
+               "st": [*(["-c", named] if named else []), *(["-e"] if run else [])], "xterm": [*(["-class", named] if named else []), *(["-e"] if run else [])],
+               "xdg-terminal-exec": ["--dir=" + at, *(["--app-id=" + named] if named else []), *(["-e"] if run else [])]}
+        args = [app, *how.get(app, []), *run]
+    elif kind in ("webapp", "browser"):
+        app, url, more = w.get("app"), w.get("url"), w.get("args") or []
+        if kind == "webapp":
+            if not url and not more:
+                return None, at, "It has no url."
+            if not app and shutil.which("omarchy-launch-webapp") and url:
+                args = ["omarchy-launch-webapp", url, *more]
+            else:
+                args = [app or first([n for names in CHROMIUMS.values() for n in names]), *more, *(["--app=" + url] if url else [])]
+        else:
+            app = app or first([*(n for names in CHROMIUMS.values() for n in names), *FIREFOXES])
+            args = [app, *more, *(["--new-window", *([url] if url else [])] if url or os.path.basename(app) not in FIREFOXES else ["--browser"])]
+    else:
+        run = w.get("exec")
+        args = shlex.split(run) if isinstance(run, str) else list(run or [])
+        if not args:
+            return None, at, "It has no command: put one in \"exec\"."
+    if not shutil.which(os.path.expanduser(args[0]), path=os.environ.get("PATH", "") + ":" + HOME + "/.local/bin"):
+        return None, at, f"{args[0]} is not installed."
+    return [os.path.expanduser(args[0]), *args[1:]], at, note
+
+
+def lua_text(s):
+    return '"' + "".join(f"\\{ord(c):03d}" if ord(c) < 32 or c in '"\\' or ord(c) == 127 else c for c in s) + '"'
+
+
+def classes(w):
+    """What the class of its window may be."""
+    if w.get("class"):
+        return lambda c: c == w["class"]
+    if w["kind"] == "webapp" and w.get("url"):
+        return lambda c: "-" + page(w["url"]) + "-" in c
+    name = os.path.basename(w.get("app") or (starting(w)[0] or [""])[0]).lower().removesuffix("-stable")
+    return lambda c: bool(name) and (name in c.lower() or c.lower() in name) and c != ""
+
+
+def bounds(rects):
+    return min(r[0] for r in rects), min(r[1] for r in rects), max(r[0] + r[2] for r in rects), max(r[1] + r[3] for r in rects)
+
+
+class Opening:
+    """Windows on their way to a workspace, and to their places there."""
+
+    def __init__(self, desk, saved, ws):
+        self.desk, self.saved, self.ws = desk, saved, ws
+        self.windows = every(saved)
+        self.before = set(desk.windows)
+        self.key = f"{os.getpid()}-{int(time.time())}"
+        self.at, self.trouble = {}, {}  # which of the windows -> its address, or what was wrong
+
+    def start(self):
+        for i, w in enumerate(self.windows):
+            args, at, note = starting(w)
+            if note:
+                self.trouble[i] = note
+            if args:
+                # By Hyprland, so that it is no child of this command, and has none of what is set in the shell here.
+                line = f"cd {shlex.quote(at)}; exec env LIFTOFF_OPEN={self.key}.{i} {shlex.join(args)}"
+                dispatch(f'hl.dsp.exec_cmd({lua_text(line)}, {{ workspace = "{self.ws} silent" }})')
+        return [i for i, w in enumerate(self.windows) if starting(w)[0]]
+
+    def whose(self, address, waiting):
+        """Which of those still to come this new window is: it was started by us, or it has the right class,
+        as with a browser that was running and only opened one more."""
+        c = self.desk.windows[address]
+        try:
+            with open(f"/proc/{c['pid']}/environ", "rb") as f:
+                m = re.search(rf"(?:^|\0)LIFTOFF_OPEN={self.key}\.(\d+)\0".encode(), f.read())
+        except OSError:
+            m = None
+        if m and int(m[1]) in waiting:
+            return int(m[1])
+        alike = [i for i in waiting if classes(self.windows[i])(c["class"])]
+        return next((i for i in alike if self.windows[i].get("title") == c["title"]), alike[0] if alike else None)
+
+    def follow(self, waiting, wait, came):
+        """Until all are there, or nothing has come for a while."""
+        waiting, last, settled = list(waiting), time.monotonic(), True
+        while waiting:
+            self.desk.look()
+            for a in [a for a in self.desk.windows if a not in self.before and a not in self.at.values()]:
+                i = self.whose(a, waiting)
+                if i is None:
+                    continue
+                self.at[i] = a
+                waiting.remove(i)
+                if self.desk.windows[a]["workspace"]["id"] != self.ws:
+                    dispatch(still(move_lua(a, self.ws)))
+                came()
+                last, settled = time.monotonic(), False
+            if not settled and waiting and time.monotonic() - last > 0.3:
+                self.arrange()  # what is there need not wait for a slow one
+                settled = True
+            if time.monotonic() - last > wait:
+                break
+            time.sleep(0.04)
+        for i in waiting:
+            self.trouble[i] = f"It did not open within {wait:g} seconds."
+        return self.arrange(tabs=True)
+
+    def rect(self, a):
+        c = self.desk.windows[a]
+        return (*c["at"], *c["size"])
+
+    def there(self, node):
+        """The tree with the addresses of what has come, without what has not."""
+        if not node:
+            return None
+        if "split" in node:
+            a, b = self.there(node["a"]), self.there(node["b"])
+            return {**node, "a": a, "b": b} if a and b else a or b
+        i = next(i for i, w in enumerate(self.windows) if w is node)
+        return {"address": self.at[i]} if self.at.get(i) in self.desk.windows else None
+
+    def off(self, node):
+        """How far a split is from where it should be, in pixels, and along which way."""
+        i = "hv".index(node["split"])
+        a, b = (bounds([self.rect(l["address"]) for l in leaves(node[k])]) for k in "ab")
+        return i, a[i] + node["ratio"] * (b[i + 2] - a[i]) - (a[i + 2] + b[i]) / 2
+
+    def nudge(self, node, by):
+        """Hyprland moves the nearest split that goes the same way, so by a window with no other in between."""
+        def near(n):
+            return n["address"] if "address" in n else None if n["split"] == node["split"] else near(n["a"]) or near(n["b"])
+        w = near(node["a"]) or near(node["b"])
+        if w and abs(by) >= 1:
+            i = "hv".index(node["split"])
+            dispatch(still(f'hl.dispatch(hl.dsp.window.resize({{ x = {0 if i else round(by)}, y = {round(by) if i else 0}, relative = true, window = "address:{w}" }})) '))
+            self.desk.look()
+
+    def right(self, node):
+        if "address" in node:
+            return True
+        i, by = self.off(node)
+        a, b = (bounds([self.rect(l["address"]) for l in leaves(node[k])]) for k in "ab")
+        return abs(by) < 6 and a[i + 2] <= b[i] + 2 and self.right(node["a"]) and self.right(node["b"])
+
+    def arrange(self, tabs=False):
+        """Gives every window its place. False if the tiles could not be, which takes the plugin and the dwindle layout."""
+        self.desk.look()
+        on = next((w["monitor"] for w in ask("workspaces") if w["id"] == self.ws), None)
+        area = area_of(next((m for m in self.desk.monitors if m["name"] == on), self.desk.monitors[0]))
+        lua = ""
+        for i, w in enumerate(self.windows):
+            a = self.at.get(i)
+            if a not in self.desk.windows:
+                continue
+            free = any(w is f for f in self.saved["floating"])
+            if self.desk.windows[a]["floating"] != free:
+                lua += f'hl.dispatch(hl.dsp.window.float({{ action = "{"set" if free else "unset"}", window = "address:{a}" }})) '
+            if free and all(k in w for k in "wh"):
+                lua += f'hl.dispatch(hl.dsp.window.resize({{ x = {max(40, round(w["w"] * area[2]))}, y = {max(40, round(w["h"] * area[3]))}, window = "address:{a}" }})) '
+            if free and all(k in w for k in "xy"):
+                lua += f'hl.dispatch(hl.dsp.window.move({{ x = {round(area[0] + w["x"] * area[2])}, y = {round(area[1] + w["y"] * area[3])}, window = "address:{a}" }})) '
+        if lua:
+            dispatch(still(lua))
+            self.desk.look()
+        root = self.there(self.saved["layout"])
+        if not root:
+            return True
+        fine = self.right(root)
+        if not fine and "Plugin liftoff " in hypr("plugin", "list"):
+            def put(node):
+                if "address" in node:
+                    return
+                dispatch(still(place_lua(leaves(node["b"])[0]["address"], leaves(node["a"])[0]["address"], "r" if node["split"] == "h" else "d")))
+                self.desk.look()
+                # Roughly, while the rest is still elsewhere.
+                alone_ = {**node, "a": leaves(node["a"])[0], "b": leaves(node["b"])[0]}
+                self.nudge(alone_, self.off(alone_)[1])
+                put(node["a"])
+                put(node["b"])
+
+            def tune(node):
+                if "split" in node:
+                    self.nudge(node, self.off(node)[1])
+                    tune(node["a"])
+                    tune(node["b"])
+            put(root)
+            tune(root)
+            fine = self.right(root)
+        if tabs:
+            self.group()
+        return fine
+
+    def group(self):
+        """Tabs go behind the window they were behind. Hyprland does that only on a workspace in sight."""
+        for i, w in enumerate(self.windows):
+            for t in w.get("tabs") or []:
+                a, b = self.at.get(i), self.at.get(next(k for k, v in enumerate(self.windows) if v is t))
+                if a in self.desk.windows and b in self.desk.windows and not self.desk.windows[a]["floating"]:
+                    if not self.desk.windows[a].get("grouped"):
+                        dispatch(f'hl.dsp.group.toggle({{ window = "address:{a}" }})')
+                    dispatch(still(place_lua(b, a, "r") + f'hl.dispatch(hl.dsp.window.move({{ into_group = "l", window = "address:{b}" }})) '))
+                    self.desk.look()
+
+
+def room_for(desk, names, wanted):
+    """A workspace with nothing on it: the one asked for, the one in front, or the next free one of its monitor."""
+    used = {c["workspace"]["id"] for c in desk.windows.values()}
+    if wanted is not None:
+        n = workspace(wanted, names)
+        if n in used:
+            raise Oops(f"Workspace {n} has windows on it. Leave out --ws for a free one.")
+        return n
+    if desk.current > 0 and desk.current not in used and not names.get(desk.current):
+        return desk.current
+    here = desk.exist.get(desk.current)
+    ten = (max(desk.current, 1) - 1) // 10 * 10
+    free = [n for n in range(ten + 1, ten + 11) if n not in used and not names.get(n) and desk.exist.get(n, here) == here]
+    if not free:
+        raise Oops("All ten workspaces here are in use.")
+    return free[0]
+
+
+def do_open(args, o):
+    if not args:
+        raise Oops("Open which one? `liftoff saved` lists them. (The overview: liftoff toggle)", 2)
+    try:
+        wait = float(o["wait"] or 15)
+        if not 0 < wait <= 300:
+            raise ValueError
+    except ValueError:
+        raise Oops("--wait takes seconds, up to 300.", 2) from None
+    saved = load_saved(find_saved(" ".join(args)))
+    windows, name = every(saved), saved["name"]
+
+    with alone("open"):  # the same one asked for twice is opened once
+        with alone():
+            desk = Desk()
+            names = read_names(desk)
+            ws = None if o["new"] else live(names, name)
+            if ws and any(c["workspace"]["id"] == ws for c in desk.windows.values()):
+                if not o["dry-run"] and not o["no-focus"]:
+                    dispatch(still(f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) '))
+                if o["json"]:
+                    show({"ok": True, "action": "focused", "dry_run": o["dry-run"], "name": name, "slug": saved["slug"], "workspace": ws})
+                else:
+                    print(f"{name} is open already, on workspace {ws}.")
+                return
+            ws = ws if ws and o["ws"] is None else room_for(desk, names, o["ws"])
+            if o["new"] and live(names, name):  # two of a name could not be told apart
+                name = next(f"{name[:LONGEST - 4]} {k}" for k in range(2, 99) if not live(names, f"{name[:LONGEST - 4]} {k}"))
+            if o["dry-run"]:
+                plans = [(w, *starting(w)) for w in windows]
+                if o["json"]:
+                    show({"ok": True, "action": "open", "dry_run": True, "name": name, "slug": saved["slug"], "workspace": ws,
+                          "windows": [{"window": say_window(w), "run": run, "cwd": at, "note": note} for w, run, at, note in plans], "layout": saved["layout"], "floating": saved["floating"]})
+                else:
+                    print(f"Would open {name} on workspace {ws}:", *(f"  {say_window(w)}" + (f"\n      {shlex.join(run)}" if run else "") + (f"\n      {note}" if note else "") for w, run, _, note in plans), sep="\n")
+                return
+            was = desk.current
+            owner = desk.owner(ws)
+            if not o["no-focus"] and ws != was:  # on the monitor it belongs to
+                to = f'hl.dispatch(hl.dsp.focus({{ monitor = "{owner}" }})) ' if owner and owner != desk.exist.get(was) else ""
+                dispatch(still(to + f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) '))
+
+            def call_it():
+                now = Desk()
+                have = read_names(now)
+                if owner and now.exist.get(ws, owner) != owner:
+                    dispatch(f'hl.dsp.workspace.move({{ workspace = "{ws}", monitor = "{owner}" }})')
+                if ws in now.exist and not have.get(ws):
+                    write_names(now, {**have, ws: name})
+            call_it()  # one that is not there yet gets it with its first window
+
+        opening = Opening(desk, saved, ws)
+
+        def came():
+            if len(opening.at) == 1:
+                with alone():
+                    call_it()
+        placed = opening.follow(opening.start(), wait, came)
+
+        now = Desk()
+        mine = [a for _, a in sorted(opening.at.items()) if a in now.windows]
+        if o["no-focus"] and now.current == ws != was and was > 0:
+            dispatch(still(f'hl.dispatch(hl.dsp.focus({{ workspace = "{was}" }})) '))
+        elif not o["no-focus"] and now.current == ws and mine and not any(now.windows[a].get("focusHistoryID") == 0 for a in mine):
+            dispatch(still(f'hl.dispatch(hl.dsp.focus({{ window = "address:{mine[0]}" }})) '))
+
+    missing = [i for i in range(len(windows)) if i not in opening.at]
+    if o["json"]:
+        show({"ok": bool(mine), "action": "opened", "dry_run": False, "name": name, "slug": saved["slug"], "workspace": ws, "arranged": placed,
+              "windows": [{"window": say_window(w), "address": opening.at.get(i), "note": opening.trouble.get(i)} for i, w in enumerate(windows)]})
+    else:
+        print(f"Opened {name} on workspace {ws}: {len(mine)} of {len(windows)} windows." if missing else f"Opened {name} on workspace {ws}.")
+        for i, why in sorted(opening.trouble.items()):
+            print(f"  {say_window(windows[i])}: {why}")
+        if not placed:
+            print("  The tiles are where Hyprland put them: their places need the Hyprland plugin and the dwindle layout.")
+    if not mine:
+        raise Failed
+
+
+# ---- tidying
+
+BUILTIN = {
+    "by-project": """# By project
+
+One workspace per project, with everything for it together.
+
+- A terminal belongs to the project its folder (`cwd`) is in: the top folder of the repository, not a folder within it.
+- An editor, and a browser window whose title is about that project, go with its terminals.
+- Name each workspace after its project, in a word or two.
+- What belongs to no project (mail, chat, music) goes together on workspaces after the projects.
+- Projects with the most windows, or in use now, come first.
+""",
+    "by-app": """# By app
+
+One workspace per kind of app.
+
+- Code: terminals and editors. Web: browsers and web apps. Comms: mail, chat and calls. Media: music, video and pictures.
+- In that order, and no workspace for a kind there is nothing of.
+- More than 4 windows of a kind: split them in two, terminals by the folder they are in.
+- Name each workspace after its kind.
+""",
+    "focus": """# Focus
+
+What is being worked on in front, everything else out of the way.
+
+- The project of the focused window goes on workspace 1: its terminals and editor, 3 windows at most, the main one large.
+- What goes with it (its browser windows, documents, logs) goes on workspace 2.
+- Chat, mail, social and media go on the last workspaces in use, together. Never close them.
+- Other projects stay as they are, in between.
+- Name 1 after the project, and 2 after what is on it.
+""",
+}
+
+
+def rules():
+    """How the user likes things in any case. The older place for it still counts."""
+    path = next((p for p in (RULES, OLD_RULES) if os.path.exists(p)), RULES)
+    text = text_of(path)
+    return {"path": path, "exists": text is not None, "text": text}
+
+
+def text_of(path):
+    try:
+        with open(path, encoding="utf-8") as f:
             return f.read()
     except (OSError, UnicodeDecodeError):
         return None
 
 
+def templates():
+    """name -> the user's own, or else one that comes with Liftoff"""
+    out = {n: {"name": n, "source": "builtin", "path": None, "text": t} for n, t in BUILTIN.items()}
+    with contextlib.suppress(OSError):
+        for f in os.listdir(TIDY):
+            if f.endswith(".md") and not f.startswith(".") and f != "default.md" and text_of(os.path.join(TIDY, f)) is not None:
+                out[f[:-3]] = {"name": f[:-3], "source": "user", "path": os.path.join(TIDY, f), "text": text_of(os.path.join(TIDY, f))}
+    return dict(sorted(out.items(), key=lambda t: (t[1]["source"] == "builtin", t[0])))
+
+
+def about(text):
+    """The first line that says something."""
+    lines = [l.strip() for l in re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S).splitlines() if l.strip()]
+    return short(next((l for l in lines if not l.startswith("#")), lines[0] if lines else "").lstrip("#-* "), 100)
+
+
+def brief():
+    return [{"name": t["name"], "source": t["source"], "description": about(t["text"]), "path": t["path"]} for t in templates().values()]
+
+
+def template(name):
+    all_, low = templates(), clean(name).lower().removesuffix(".md")
+    found = next((t for n, t in all_.items() if n.lower() in (low, slug(low))), None)
+    if not found:
+        near = difflib.get_close_matches(low, all_, 1, 0.5)
+        raise Oops(f"There is no template \"{clean(name)}\"." + (f" Did you mean {near[0]}?" if near else "") + " There are: " + ", ".join(all_)
+                   + f"\nA new one is a file: {tilde(TIDY)}/{slug(name) or 'name'}.md", 2)
+    return found
+
+
 def do_tidy(args, o):
-    few(args, 1, "tidy")
-    what = args[0] if args else "help"
-    text = rules()
-    r = {"path": RULES, "exists": text is not None, "text": text}
+    few(args, 2, "tidy")
+    what = args.pop(0) if args else "help"
+    if args and what != "rules":
+        few(args, 0, "tidy")
+    if o["template"] is not None and what != "context":
+        raise Oops("--template goes with `liftoff tidy context`.", 2)
+    base = rules()
+
+    def tell(t, where):
+        if o["json"]:
+            show(t)
+        else:
+            print(t["text"].rstrip(), flush=True)
+            print(f"\n({tilde(where)})", file=sys.stderr)  # apart, so the text can go in a file
+
     if what == "help":
         do_help(["tidy"], o)
     elif what == "rules":
-        show(r) if o["json"] else print(text.rstrip() if text is not None else NO_RULES.format(RULES))
-    elif what == "context":
-        desk = Desk()
-        s = state(desk, read_names(desk))
-        if o["json"]:
-            show({"state": s, "rules": r, "recent_names": recent_names(), "plan_schema": SCHEMA, "plan_example": EXAMPLE})
+        if args and args[0].lower() != "default":
+            t = template(args[0])
+            tell(t, t["path"] or f"comes with Liftoff, your own would be {tilde(TIDY)}/{t['name']}.md")
+        elif base["exists"] or o["json"]:
+            tell(base, base["path"])
         else:
-            print(state_text(s), "", "Rules (" + RULES + "):", (text or "none yet").rstrip(), "",
+            print(NO_RULES.format(base["path"]))
+    elif what == "templates":
+        if o["json"]:
+            show({"path": TIDY, "templates": brief()})
+        else:
+            for t in brief():
+                print(f"{t['name']}  ({tilde(t['path']) if t['path'] else 'comes with Liftoff'})\n    {t['description']}")
+            print("\nUse one: liftoff tidy context --template NAME --json")
+    elif what == "context":
+        chosen = template(o["template"]) if o["template"] is not None and clean(o["template"]).lower() != "default" else None
+        desk = Desk()
+        names = read_names(desk)
+        s, kept = state(desk, names), [{k: w[k] for k in ("name", "slug", "windows", "apps", "open")} for w in saved_list(names) if not w.get("error")]
+        if o["json"]:
+            show({"state": s, "rules": base, "base_rules": base, "template": chosen, "templates": brief(), "saved_workspaces": kept, "recent_names": recent_names(), "plan_schema": SCHEMA, "plan_example": EXAMPLE})
+        else:
+            print(state_text(s), "", "Rules (" + base["path"] + "):", (base["text"] or "none yet").rstrip(), "",
+                  *([f"Template {chosen['name']}, which goes before the rules:", chosen["text"].rstrip(), ""] if chosen else []),
+                  "Templates: " + ", ".join(templates()), "Saved workspaces: " + (", ".join(w["name"] for w in kept) or "none"),
                   "Names typed lately: " + (", ".join(recent_names()) or "none"), "", "Then: liftoff apply (format: liftoff help apply)", sep="\n")
     else:
-        raise Oops(f"liftoff tidy {what}? There is `liftoff tidy context` and `liftoff tidy rules`.", 2)
+        raise Oops(f"liftoff tidy {what}? There is `liftoff tidy context`, `liftoff tidy templates` and `liftoff tidy rules`.", 2)
 
 
 def do_toggle(args, o):
@@ -865,10 +1867,11 @@ def do_help(args, o):
 
 
 COMMANDS = {"help": do_help, "state": do_state, "name": do_name, "move": do_move, "swap": do_swap, "focus": do_focus, "compact": do_compact,
-            "apply": do_apply, "undo": do_undo, "tidy": do_tidy, "toggle": do_toggle}
+            "save": do_save, "open": do_open, "saved": do_saved, "apply": do_apply, "undo": do_undo, "tidy": do_tidy, "toggle": do_toggle}
 # Which options each takes; True for one with a value.
 OPTIONS = {"name": {"clear": 0, "current": 0, "batch": 0, "stdin": 0, "dry-run": 0}, "move": {"beside": 1, "side": 1, "dry-run": 0}, "swap": {"dry-run": 0},
-           "compact": {"monitor": 1, "dry-run": 0}, "apply": {"dry-run": 0}, "undo": {"dry-run": 0}}
+           "compact": {"monitor": 1, "dry-run": 0}, "apply": {"dry-run": 0}, "undo": {"dry-run": 0}, "tidy": {"template": 1},
+           "save": {"as": 1, "force": 0, "dry-run": 0}, "open": {"ws": 1, "new": 0, "no-focus": 0, "wait": 1, "dry-run": 0}}
 
 
 def few(args, most, name, least=0):
@@ -882,13 +1885,13 @@ def command(word):
     if w in COMMANDS:
         return w, []
     if w in ALIASES:
-        return ALIASES[w], [w] if w in ("context", "rules") else ["--clear"] if w in ("rm-name", "unname", "clear-name") else []
+        return ALIASES[w], MORE.get(w, [])
     near = difflib.get_close_matches(w, [*COMMANDS, *ALIASES], 1, 0.5)
     raise Oops(f"There is no `liftoff {word}`." + (f" Did you mean `liftoff {ALIASES.get(near[0], near[0])}`?" if near else "") + "\nRun: liftoff help", 2)
 
 
 def parse(argv):
-    o = {"json": False, "dry-run": False, "clear": False, "current": False, "batch": False, "stdin": False, "beside": None, "side": None, "monitor": None}
+    o = {"json": False, **{k: None if value else False for known in OPTIONS.values() for k, value in known.items()}}
     first = next((a for a in argv if not a.startswith("-")), None)
     if first is None:
         for a in argv:
@@ -940,6 +1943,8 @@ def main(argv):
         else:
             print(e, file=sys.stderr)
         return e.code
+    except Failed:
+        return 1
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
     except KeyboardInterrupt:

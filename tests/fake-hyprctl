@@ -10,18 +10,58 @@ const spaces = () => {
   for (const w of D.windows) l.set(w.ws, D.homes[w.ws] || D.monitors[0].name)
   return [...l].map(([id, monitor]) => ({ id, name: String(id), monitor, windows: D.windows.filter(w => w.ws === id).length }))
 }
+// With "dwindle" in the file: tiles as Hyprland has them, a tree for each workspace. A window that is new
+// halves the last tile the long way, place() and resize do what the plugin and Hyprland do.
+const G = 5, AREA = { x: 0, y: 40, w: 1600, h: 960 }
+const leavesOf = n => !n ? [] : n.id ? [n] : [...leavesOf(n.a), ...leavesOf(n.b)]
+const swapIn = (n, id, f) => n.id ? (n.id === id ? f(n) : n) : { ...n, a: swapIn(n.a, id, f), b: swapIn(n.b, id, f) }
+const without = (n, id) => { if (!n || n.id === id) return null; if (n.id) return n; const a = without(n.a, id), b = without(n.b, id); return a && b ? { ...n, a, b } : a || b }
+function boxes(n, b, out) {
+  if (!n) return out
+  if (n.id) { out[n.id] = b; return out }
+  const c = n.split === "h", f = (c ? b.w : b.h) * n.ratio
+  boxes(n.a, c ? { ...b, w: f } : { ...b, h: f }, out)
+  return boxes(n.b, c ? { ...b, x: b.x + f, w: b.w - f } : { ...b, y: b.y + f, h: b.h - f }, out)
+}
+function tile() {
+  D.trees = D.trees || {}
+  for (const ws of new Set([...Object.keys(D.trees), ...D.windows.map(w => String(w.ws))])) {
+    let t = D.trees[ws] || null
+    const mine = D.windows.filter(w => String(w.ws) === ws && !w.floating)
+    for (const l of leavesOf(t)) if (!mine.some(w => w.id === l.id)) t = without(t, l.id)
+    for (const w of mine) if (!leavesOf(t).some(l => l.id === w.id)) {
+      const on = leavesOf(t).at(-1), b = on && boxes(t, AREA, {})[on.id]
+      t = on ? swapIn(t, on.id, n => ({ split: b.w > b.h ? "h" : "v", ratio: 0.5, a: n, b: { id: w.id } })) : { id: w.id }
+    }
+    D.trees[ws] = t
+    const all = boxes(t, AREA, {})
+    for (const w of mine) { const b = all[w.id]; w.at = [Math.round(b.x) + G, Math.round(b.y) + G]; w.size = [Math.round(b.x + b.w) - Math.round(b.x) - 2 * G, Math.round(b.y + b.h) - Math.round(b.y) - 2 * G] }
+  }
+}
+// Runs nothing: a window comes, of a process that only sleeps, unless its command is in "broken".
+function start(line, ws) {
+  const run = line.replace(/^cd .*?; exec env LIFTOFF_OPEN=\S+ /, ""), app = run.split(" ")[0].split("/").at(-1)
+  D.ran = [...(D.ran || []), run]
+  if ((D.broken || []).includes(app)) return
+  const key = (D.shy || []).includes(app) ? "X=1" : /LIFTOFF_OPEN=\S+/.exec(line)[0]
+  const child = require("child_process").spawn("sleep", ["20"], { env: { PATH: process.env.PATH, [key.split("=")[0]]: key.split("=")[1] }, detached: true, stdio: "ignore" })
+  child.unref()
+  const url = /--app=https:\/\/([^/ ]+)(\S*)/.exec(run), id = "0xbbbb" + String(D.windows.length + 10) + D.ran.length
+  D.windows.push({ id, ws: (D.shy || []).includes(app) ? D.monitors.find(m => m.focused).active : ws, cls: url ? `chrome-${url[1]}_${(url[2] || "/").replace(/\//g, "_")}-Default` : /--app-id=(\S+)/.exec(run)?.[1] || app, title: app, pid: child.pid, floating: (D.floats || []).includes(app) })
+}
+if (D.dwindle) tile()
 if (what[0] === "instances") out(D.instances || [{ instance: "one" }])
-else if (what[0] === "monitors") out(D.monitors.map((m, id) => ({ id, name: m.name, focused: m.focused === true, activeWorkspace: { id: m.active, name: String(m.active) }, width: 1600, height: 1000, scale: 1 })))
+else if (what[0] === "monitors") out(D.monitors.map((m, id) => ({ id, name: m.name, focused: m.focused === true, activeWorkspace: { id: m.active, name: String(m.active) }, x: 0, y: 0, width: 1600, height: 1000, scale: 1, reserved: [0, 40, 0, 0] })))
 else if (what[0] === "workspaces") out(spaces())
 else if (what[0] === "clients") out(D.windows.map((w, i) => ({
-  address: w.id, mapped: true, workspace: { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: [100, 900],
-  floating: false, fullscreen: 0, focusHistoryID: i, pid: w.pid || 999999 + i, grouped: w.grouped || []
+  address: w.id, mapped: true, workspace: { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: w.size || [100, 900],
+  floating: w.floating === true, hidden: w.hidden === true, fullscreen: w.full || 0, focusHistoryID: i, pid: w.pid || 999999 + i, grouped: w.grouped || []
 })))
-else if (what[0] === "plugin") out("no plugins loaded")
+else if (what[0] === "plugin") out(D.dwindle ? "Plugin liftoff by someone" : "no plugins loaded")
 else if (what[0] === "dispatch") {
   D.log.push(what[1])
-  const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)/g
-  for (const [, a, b, ws, id, space, monitor, go] of what[1].matchAll(step)) {
+  const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)|p\.place, "(\w+)", "(\w+)", "(\w)"|window\.resize\(\{ x = (-?\d+), y = (-?\d+),( relative = true,)? window = "address:(0x\w+)"|window\.float\(\{ action = "(\w+)", window = "address:(0x\w+)"|window\.move\(\{ x = (-?\d+), y = (-?\d+), window = "address:(0x\w+)"|exec_cmd\("((?:\\.|[^"\\])*)", \{ workspace = "(\d+) silent" \}\)|focus\(\{ monitor = "([\w-]+)" \}\)/g
+  for (const [, a, b, ws, id, space, monitor, go, put, onto, side, rx, ry, relative, sized, float, floated, mx, my, moved, line, room, screen] of what[1].matchAll(step)) {
     if (D.deaf) continue
     if (a) {
       if (spaces().some(w => w.id === +b)) { out(`workspace ${b} exists`); process.exit(1) }
@@ -33,7 +73,25 @@ else if (what[0] === "dispatch") {
       for (const v of D.windows) if (v === w || (w.grouped || []).includes(v.id)) { if (!spaces().some(s => s.id === +ws)) D.homes[ws] = D.homes[v.ws]; v.ws = +ws }
     } else if (space) D.homes[space] = monitor
     else if (go) D.monitors.find(m => m.focused).active = +go
+    else if (put) {
+      const w = D.windows.find(w => w.id === "0x" + put), first = "lu".includes(side), t = { id: w.id }
+      if (D.dwindle) D.trees[w.ws] = swapIn(without(D.trees[w.ws], w.id), "0x" + onto, n => ({ split: "lr".includes(side) ? "h" : "v", ratio: 0.5, a: first ? t : n, b: first ? n : t }))
+    } else if (sized) {
+      const w = D.windows.find(w => w.id === sized)
+      if (!relative) w.size = [+rx, +ry]
+      else for (const [split, by] of [["h", +rx], ["v", +ry]]) {
+        let hit = null
+        const seek = (n, b) => { if (n.id) return n.id === w.id; for (const k of "ab") if (seek(n[k], boxesOf(n, b)[k])) { if (!hit && n.split === split) hit = [n, split === "h" ? b.w : b.h]; return true } return false }
+        const boxesOf = (n, b) => { const c = n.split === "h", f = (c ? b.w : b.h) * n.ratio; return { a: c ? { ...b, w: f } : { ...b, h: f }, b: c ? { ...b, w: b.w - f } : { ...b, h: b.h - f } } }
+        seek(D.trees[w.ws], AREA)
+        if (hit) hit[0].ratio = Math.max(0.05, Math.min(0.95, hit[0].ratio + by / hit[1]))
+      }
+    } else if (floated) D.windows.find(w => w.id === floated).floating = float === "set"
+    else if (moved) D.windows.find(w => w.id === moved).at = [+mx, +my]
+    else if (line) start(line.replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(+n)), +room)
+    else if (screen) D.monitors.forEach(m => { m.focused = m.name === screen })
   }
+  if (D.dwindle) tile()
   fs.writeFileSync(file, JSON.stringify(D))
   out("ok")
 } else { out("unknown request"); process.exit(1) }

@@ -261,6 +261,47 @@ Item {
     Hyprland.dispatch("function() local p = hl.plugin and hl.plugin.liftoff; if p then p.set_open(" + (open === true) + ", " + a.join(", ") + ") end end")
   }
 
+  // Saved workspaces are the command's to read and write. It runs only when asked.
+  readonly property string command: decodeURIComponent(String(Qt.resolvedUrl("bin/liftoff")).replace(/^file:\/\//, ""))
+  property var saved: []       // { name, slug, windows, apps }
+  signal kept(int ws, bool fine) // a workspace was saved, or could not be
+  function loadSaved() { if (!listing.running) listing.running = true }
+  Process {
+    id: listing
+    command: [root.command, "saved", "--json"]
+    stdout: StdioCollector { onStreamFinished: { try { root.saved = JSON.parse(text).saved.filter(function(s) { return !s.error }) } catch (e) {} } }
+  }
+  function saveWorkspace(n, name) {
+    if (keeping.running) return
+    keeping.ws = n
+    keeping.command = [root.command, "save", String(Math.round(n)), "--as=" + name, "--json"]
+    keeping.running = true
+  }
+  Process {
+    id: keeping
+    property int ws: 0
+    stdout: StdioCollector { id: keptText }
+    onExited: function(code) { if (code) root.complain(keptText.text); root.kept(ws, code === 0); root.loadSaved() }
+  }
+  // On workspace n, which nothing is on, or one that is free.
+  function openSaved(slug, n) {
+    if (opening.running) return
+    opening.command = [root.command, "open", "--json"].concat(n > 0 ? ["--ws=" + Math.round(n)] : [], ["--", slug])
+    opening.running = true
+  }
+  Process {
+    id: opening
+    stdout: StdioCollector { id: openText }
+    onExited: root.complain(openText.text)
+  }
+  // The overview is gone by the time something turns out not to open.
+  function complain(text) {
+    var d = null
+    try { d = JSON.parse(text) } catch (e) {}
+    var why = !d ? "The liftoff command did not run." : d.error || (d.windows || []).filter(function(w) { return !w.address && w.note }).map(function(w) { return w.window + ": " + w.note }).join("\n")
+    if (why) Quickshell.execDetached(["notify-send", "-a", "Liftoff", "Liftoff", why])
+  }
+
   Connections {
     target: Hyprland
     function onRawEvent(event) {
