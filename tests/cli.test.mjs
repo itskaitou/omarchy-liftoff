@@ -3,7 +3,7 @@ import { spawnSync, spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { tmpdir } from "node:os"
 import { createServer } from "node:net"
-import { join, delimiter } from "node:path"
+import { join, delimiter, dirname } from "node:path"
 import test, { after } from "node:test"
 import assert from "node:assert/strict"
 
@@ -11,6 +11,8 @@ const here = p => fileURLToPath(new URL(p, import.meta.url)), cli = here("../bin
 after(() => made.forEach(d => rmSync(d, { recursive: true, force: true })))
 const A = "0xaaaa01", B = "0xaaaa02", C = "0xaaaa03", D = "0xaaaa04", E = "0xaaaa05"
 
+// Whoever runs these may have oma-use. The command is to have it only when a test says so.
+const plain = [dirname(process.execPath), ...process.env.PATH.split(delimiter)].filter(p => !existsSync(join(p, "oma-use")))
 // One monitor in use with 1, 2, 5 and 7, another with 11.
 function desk(names = {}, change = {}) {
   const dir = mkdtempSync(join(tmpdir(), "liftoff-cli-")), at = (...p) => join(dir, ...p)
@@ -25,7 +27,7 @@ function desk(names = {}, change = {}) {
   }))
   const file = at("state/omarchy/liftoff-workspaces.json")
   if (Object.keys(names).length) writeFileSync(file, JSON.stringify({ version: 1, session: "one", names, recent: ["Deep Work"] }))
-  const env = { ...process.env, PATH: at("bin") + delimiter + process.env.PATH, FAKE_DESK: at("desk.json"), HOME: dir, XDG_STATE_HOME: at("state"), XDG_CONFIG_HOME: at("config"), XDG_RUNTIME_DIR: at("run"), HYPRLAND_INSTANCE_SIGNATURE: "one" }
+  const env = { ...process.env, PATH: [at("bin"), ...plain].join(delimiter), FAKE_DESK: at("desk.json"), HOME: dir, XDG_STATE_HOME: at("state"), XDG_CONFIG_HOME: at("config"), XDG_RUNTIME_DIR: at("run"), HYPRLAND_INSTANCE_SIGNATURE: "one" }
   const run = (args, input = "", more = {}) => { const r = spawnSync(cli, args, { env: { ...env, ...more }, input, encoding: "utf8" }); return { code: r.status, out: r.stdout, err: r.stderr } }
   const ok = (args, input) => { const r = run(args, input); assert.equal(r.code, 0, args.join(" ") + ": " + r.err); return r.out }
   return {
@@ -46,7 +48,8 @@ test("help: one screen, and all about each command", () => {
     assert.match(h, new RegExp("liftoff " + c)); assert.match(d.ok(["help", c]), new RegExp("^liftoff " + c)); assert.equal(d.ok([c, "--help"]), d.ok(["help", c]))
   }
   assert.match(d.ok(["help", "apply"]), /"swaps"[\s\S]*"beside"/)
-  assert.deepEqual(Object.keys(d.json(["help", "apply"]).plan_schema.properties), ["swaps", "moves", "names"])
+  assert.deepEqual(Object.keys(d.json(["help", "apply"]).plan_schema.properties), ["swaps", "moves", "layouts", "names"])
+  assert.match(d.ok(["help", "apply"]), /0xA:2 \| 0xB\/0xC[\s\S]*github\.com\/itskaitou\/oma-use|github\.com\/itskaitou\/oma-use[\s\S]*0xA:2 \| 0xB\/0xC/)
 })
 test("other words for it, and the nearest one when there is none", () => {
   const d = desk({ 1: "Trading" })
@@ -149,6 +152,58 @@ test("apply: a dry run changes nothing, and says what the real one does", () => 
   assert.match(d.ok(["undo", "--dry-run"]), /Would change/)
   d.ok(["undo"]); assert.deepEqual([d.where(), d.names()], before); assert.match(d.run(["undo"]).err, /Nothing to undo/)
 })
+// With oma-use there. asked: what it was, in turn, and how the desktop was then.
+function laid(...a) {
+  const d = desk(...a), file = d.at("desk.json.oma")
+  copyFileSync(here("fake-oma-use"), d.at("bin/oma-use")); chmodSync(d.at("bin/oma-use"), 0o755)
+  return Object.assign(d, { asked: () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map(l => JSON.parse(l)).map(q => ({ ...q, ws: q.args[q.args.indexOf("--workspace") + 1], spec: q.args.at(-1), first: q.args.includes("--append-rest") })) : [], forget: () => rmSync(file, { force: true }) })
+}
+const nothing = d => { assert.equal(d.now().log.length, 0); assert.ok(!existsSync(d.at("state/omarchy/liftoff-undo.json"))) }
+test("oma-use: an agent is told whether it is there", () => {
+  const d = laid(), c = d.json(["tidy", "context"]); assert.equal(c.oma_use, true); assert.match(c.layouts_hint, /"0xA:2 \| 0xB\/0xC"/); assert.match(d.ok(["tidy", "context"]), /oma-use is installed/)
+  rmSync(d.at("bin/oma-use")); assert.equal(d.json(["tidy", "context"]).oma_use, false)
+  mkdirSync(d.at(".local/bin"), { recursive: true }); copyFileSync(here("fake-oma-use"), d.at(".local/bin/oma-use")); chmodSync(d.at(".local/bin/oma-use"), 0o644); assert.equal(d.json(["tidy", "context"]).oma_use, false, "not one that cannot be run")
+  chmodSync(d.at(".local/bin/oma-use"), 0o755); assert.equal(d.json(["tidy", "context"]).oma_use, true, "where its installer puts it")
+})
+test("layouts: after the moves, all in one go, and names last", () => {
+  const d = laid({ 5: "Media" }), p = JSON.stringify({ swaps: [[5, 3]], moves: [{ window: B, workspace: 3 }], layouts: { 3: `${B}:2 | ${C}/spotify` }, names: { 3: "Desk" } }), was = d.where()
+  const dry = d.json(["apply", "--dry-run"], p); nothing(d); assert.deepEqual(d.where(), was); assert.equal(dry.dry_run, true)
+  assert.deepEqual(d.asked().map(q => [q.ws, q.spec, q.first]), [["3", `${B}:2 | ${C}/${D}`, true]], "read, by address, and that is all"); d.forget()
+  const r = d.json(["apply"], p), q = d.asked(); assert.deepEqual(q.map(q => q.first), [true, false]); assert.deepEqual(q[0].where, was); assert.deepEqual([q[1].where[B], q[1].where[C]], [3, 3], "the windows are there by then")
+  assert.deepEqual(r.layouts, [{ workspace: 3, layout: `${B}:2 | ${C}/${D}`, windows: [B, C, D], arranged: true }]); assert.equal(r.changed, true); assert.deepEqual(d.names(), { 3: "Desk" })
+  const [first, then, ...more] = d.now().log; assert.equal(more.length, 0); assert.ok(first.includes("change_id") && then.includes("special:oma-arrange") && then.includes("no_warps = true"), "one step more, and the pointer stays")
+  assert.match(d.ok(["undo"]), /How the tiles were split before is not kept/); assert.deepEqual(d.where(), was); assert.deepEqual(d.names(), { 5: "Media" })
+})
+test("layouts: nothing else in the plan", () => {
+  const d = laid(), p = JSON.stringify({ layouts: { 5: `${D} | ${C}` } }), r = d.json(["apply"], p)
+  assert.deepEqual([r.changed, r.swaps, r.moves, r.names, r.layouts[0].arranged], [true, [], [], [], true]); assert.equal(d.now().log.length, 1)
+  assert.match(d.ok(["undo"]), /Nothing to change[\s\S]*stays as it is/); assert.doesNotMatch(d.ok(["apply"], p), /undo/, "no more is promised")
+  assert.equal(d.json(["move", B, "1"]).layouts.length, 0)
+})
+test("layouts: rest, and those that are elsewhere come along", () => {
+  const d = laid({ 7: "Talk" }), spec = p => { d.forget(); d.ok(["apply", "--dry-run"], JSON.stringify(p)); return d.asked()[0].spec }
+  d.set(q => q.windows.push({ id: "0xaaaa07", ws: 5, cls: "calc", title: "Calc", floating: true }))
+  assert.equal(spec({ layouts: { 5: `${C} | rest:2` } }), `${C} | (${D}):2`, "a floating one is no tile"); assert.equal(spec({ moves: [{ window: B, workspace: 5 }], layouts: { 5: `${C} / *` } }), `${C} / (${B}/${D})`)
+  assert.equal(spec({ layouts: { 5: `${C} | ${D} | rest` } }), `${C} | ${D} | rest`, "of which there are none")
+  const r = d.json(["apply"], JSON.stringify({ layouts: { 5: `${C} | ${D}/slack` } })); assert.deepEqual(r.moves.map(m => [m.window, m.from, m.to]), [[E, 7, 5]]); assert.deepEqual(d.names(), {}); d.ok(["undo"]); assert.equal(d.where()[E], 7)
+})
+test("layouts: one that is wrong, and nothing has happened", () => {
+  const d = laid(), move = { window: B, workspace: 5 }
+  for (const [layouts, why] of [[[1], /layouts should be an object/], [{ zero: C }, /not a workspace number/], [{ 0: C }, /not a workspace number/], [{ 9500: C }, /workspace number/], [{ 5: "" }, /should be a layout/], [{ 5: 3 }, /should be a layout/], [{ 5: `${C} | ${D}` }, /leaves out tiles[\s\S]*0xaaaa02/],
+    [{ 5: `${C} | ${D} | ${B} |` }, /layout of workspace 5: Unexpected end/], [{ 5: "0xdeadbeef | rest" }, /No window/], [{ 5: `${C} | ${C} | rest` }, /twice/], [{ 5: `${A} | rest`, 1: `${A}` }, /two workspaces/], [{ 9: "rest" }, /9 is empty/]]) {
+    const r = d.run(["apply"], JSON.stringify({ moves: [move], layouts })); assert.notEqual(r.code, 0, JSON.stringify(layouts)); assert.match(r.err, why); nothing(d)
+  }
+  d.set(q => q.tiling = { 5: "scrolling" }); assert.match(d.run(["apply"], JSON.stringify({ layouts: { 5: "rest" } })).err, /tiled as scrolling/); nothing(d)
+  assert.match(d.run(["apply"], JSON.stringify({ layouts: { 7: "rest" } }), { FAKE_OMA: "old" }).err, /a newer one may/); nothing(d)
+  rmSync(d.at("bin/oma-use")); const r = d.run(["apply"], JSON.stringify({ moves: [move], layouts: { 5: "rest" } })); assert.equal(r.code, 1); assert.match(r.err, /github\.com\/itskaitou\/oma-use[\s\S]*beside/); nothing(d); assert.equal(d.where()[B], 2)
+  d.ok(["apply"], JSON.stringify({ moves: [move], layouts: {} })); assert.equal(d.where()[B], 5, "none is fine without it")
+})
+test("layouts: when it does not work out after all, the rest is done and it says so", () => {
+  const p = JSON.stringify({ moves: [{ window: B, workspace: 5 }], layouts: { 5: "rest" }, names: { 5: "All" } })
+  let d = laid({}, { held: 2 }); assert.equal(d.json(["apply"], p).layouts[0].arranged, true, "the keyboard was free again in time")
+  d = laid({}, { held: 999 }); let l = d.json(["apply"], p).layouts[0]; assert.equal(l.arranged, false); assert.match(l.error, /has the keyboard/); assert.equal(d.where()[B], 5); assert.deepEqual(d.names(), { 5: "All" })
+  d = laid(); const r = d.run(["apply"], p, { FAKE_OMA: "later" }); assert.equal(r.code, 0); assert.match(r.out, /5 All is laid out: .*\(it was not: Window not found/); assert.deepEqual(d.names(), { 5: "All" })
+})
 test("undo: windows that closed or came since are no trouble, nor is another session", () => {
   const d = desk({ 2: "Old" }); d.ok(["apply"], JSON.stringify({ moves: [{ window: B, workspace: 1 }, { window: E, workspace: 1 }] }))
   assert.deepEqual(d.names(), {})
@@ -182,7 +237,7 @@ test("focus: by number, name, window", () => {
 })
 test("tidy: everything an agent needs, with and without rules", () => {
   const d = desk({ 1: "Trading" }), c = d.json(["tidy", "context"]), mine = d.at("config/omarchy/liftoff-tidy/default.md"), old = d.at("config/omarchy/liftoff-tidy.md")
-  assert.deepEqual(Object.keys(c), ["state", "rules", "base_rules", "template", "templates", "saved_workspaces", "recent_names", "plan_schema", "plan_example"])
+  assert.deepEqual(Object.keys(c), ["state", "rules", "base_rules", "template", "templates", "saved_workspaces", "recent_names", "oma_use", "plan_schema", "plan_example"]); assert.equal(c.oma_use, false); assert.doesNotMatch(d.ok(["tidy", "context"]), /oma-use/)
   assert.deepEqual(c.rules, { path: mine, exists: false, text: null }); assert.deepEqual(c.base_rules, c.rules); assert.equal(c.state.workspaces[0].name, "Trading"); assert.equal(c.template, null); assert.deepEqual(c.saved_workspaces, [])
   assert.match(d.ok(["tidy", "rules"]), /No tidy rules yet/); writeFileSync(old, "# Mine\n")
   assert.deepEqual(d.json(["tidy", "context"]).rules, { path: old, exists: true, text: "# Mine\n" }, "the older place"); assert.equal(d.ok(["tidy", "rules"]), "# Mine\n"); assert.equal(d.ok(["rules"]), "# Mine\n")
@@ -240,6 +295,16 @@ test("arranging is shown: each command that does, and where it lands", async () 
     assert.deepEqual(await ready("name", "2", "Two"), [2, 1, A]); assert.deepEqual(await ready("move", E, "2"), [2, 1, A])
     assert.deepEqual(await ready("swap", "1", "5"), [2, 5, A], "along with what you were on"); assert.deepEqual(await ready("undo"), [2, 1, A]); assert.deepEqual(await ready("compact"), [2, 1, A])
     d.set(q => q.monitors[0].active = 9); assert.deepEqual(await ready("name", "1", "Uno"), [2, 9, ""], "on an empty one you are in no window")
+  })
+})
+test("layouts are shown, on their own too, and the overview is told to let go of the keyboard", async () => {
+  const d = laid()
+  await seenBy(d, SHOW, async o => {
+    const r = await o.run(["apply"], JSON.stringify({ layouts: { 5: `${D}:2 | ${C}` } }))
+    assert.deepEqual(o.heard.map(e => e.do), ["arrange", "ready"]); assert.deepEqual([o.heard[0].all, o.heard[0].tiles, o.heard[1].ws, o.heard[1].first], [[[5, ""]], true, 1, A]); assert.deepEqual([r.shown, r.in_front], [true, true])
+    assert.ok(d.now().log.some(l => l.includes('"liftoff-awake", window = "address:" .. "0xaaaa03"') || l.includes('all["0xaaaa03"]')), "they draw themselves at their new size")
+    o.heard.length = 0; await o.run(["move", B, "5"]); assert.equal(o.heard[0].tiles, undefined); o.heard.length = 0
+    const b = await o.run(["apply", "-b"], JSON.stringify({ layouts: { 5: "rest" } })); assert.deepEqual([b.shown, b.layouts[0].arranged, o.heard.length], [false, true, 0])
   })
 })
 test("arranging is not shown when told so, when nothing changes, or out of sight", async () => {

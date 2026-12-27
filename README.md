@@ -146,6 +146,8 @@ mkdir -p ~/.claude/skills && ln -s ~/.config/omarchy/plugins/itskaitou.liftoff/s
 
 Other agents have a skills folder of their own, or just tell yours to run `liftoff help`. The first time it asks you a few questions and writes down your rules in `~/.config/omarchy/liftoff-tidy/default.md`, which you can edit. You see it happen from above, and `liftoff undo` puts everything back, the same way.
 
+Liftoff needs nothing else for this. If you have [oma-use](https://github.com/itskaitou/oma-use) as well, Liftoff finds it by itself, and your agent can also say how the tiles of a workspace are laid out: columns, stacks, groups, and how much room each gets. `"0xA:2 | 0xB/0xC"` is one window on two thirds and two above each other on the rest. It is part of the same `liftoff apply`, falls into place in a single frame, and you see it in the same show. `liftoff undo` brings windows back to their workspaces, but not to how the tiles were split.
+
 An agent that tidies gets to see your window titles and the folders your terminals are in.
 
 ### Tidy templates

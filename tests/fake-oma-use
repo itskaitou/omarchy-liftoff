@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+// oma-use, as far as bin/liftoff asks for it: `arrange --dry-run` says what Hyprland should do. It keeps what it was
+// asked, and how the desktop was just then. $FAKE_OMA is what goes wrong.
+const fs = require("fs"), file = process.env.FAKE_DESK, a = process.argv.slice(2), spec = a.at(-1), ws = a[a.indexOf("--workspace") + 1], wrong = process.env.FAKE_OMA
+const D = JSON.parse(fs.readFileSync(file, "utf8"))
+fs.appendFileSync(file + ".oma", JSON.stringify({ args: a, where: Object.fromEntries(D.windows.map(w => [w.id, w.ws])) }) + "\n")
+const no = why => { console.error("oma-use arrange: " + why); process.exit(1) }
+if (!a.includes("--dry-run")) no("it should only plan")
+if (/[|/:]\s*$/.test(spec)) no("Unexpected end of layout spec (expected token)")
+if (wrong === "later" && !a.includes("--append-rest")) no("Window not found: 0xaaaa02")
+if (wrong === "old") { console.log(JSON.stringify({ ok: true })); process.exit(0) }
+const ids = spec.match(/0x\w+/g), move = (to, id) => `hl.dsp.window.move({ workspace = "${to}", follow = false, window = "address:${id}" })`
+console.log(JSON.stringify({ ok: true, dryRun: true, workspace: +ws, ops: [...ids.map(id => move("special:oma-arrange", id)), ...ids.map(id => move(ws, id))] }))

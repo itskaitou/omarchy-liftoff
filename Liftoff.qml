@@ -424,20 +424,20 @@ Item {
   // were in, wherever that is. Until the command says it is done nothing moves here, or
   // you would see it come about in bits.
   //
-  // { token, went: old number -> new, hold: it is at work, names: those it has given, until we show them, first, ws, tries }
+  // { token, went: old number -> new, tiles: it lays some out, hold: it is at work, names: those it has given, until we show them, first, ws, tries }
   property var arranging: null
   readonly property bool holding: arranging !== null && arranging.hold
   property var flying: ({})    // windows on their way to another workspace
   property var ghosts: ({})    // workspaces that are no more, on their way out: number -> where to
   readonly property var ghostly: Object.keys(ghosts).map(Number).filter(function(n) { return ids.indexOf(n) === -1 })
   readonly property int glidePace: 13
-  function arrange(token, ws, name, all, went) {
+  function arrange(token, ws, name, all, went, tiles) {
     var up = target === 1, busy = swiping || held || dropped || swapped || editing || cardOpen || query !== "" || bloom || summoned || asking || arranging || stays
     if (!(ws > 0) || (up && busy) || (!up && (swiping || (!shown && desktop.fullscreen))) || desktop.elsewhere(ws) || !begin()) { desktop.answer(token, "no"); return }
     desktop.answer(token, "coming")
     witherOver.stop(); goBack.stop(); unveiling.stop(); descend.stop()
     veils = {}; unveil = 1; ghosts = {}; flying = {}
-    arranging = { token: token, went: went, hold: false, names: null, first: "", ws: 0, tries: 0 }
+    arranging = { token: token, went: went, tiles: tiles, hold: false, names: null, first: "", ws: 0, tries: 0 }
     bloom = {
       all: all.map(function(a) { return { ws: Math.round(a[0]), name: "", fresh: false, ready: true, at: 0 } }), last: false, gone: [],
       token: token, ws: ws, name: name, made: false, arranged: true, lifted: !up, grown: false, ready: true, landing: false, fading: false
@@ -708,7 +708,7 @@ Item {
     function onKept(ws, fine) { if (root.kept && root.kept.ws === ws) { root.kept = fine ? { ws: ws, done: true } : null; keptOver.interval = 1300; keptOver.restart() } }
     function onOpened(token, ws, first, fine) { root.arrived(token, ws, first, fine) }
     function onWanted(what, token, ws, name, wait, all, last) { root.wanted(what, token, ws, name, wait, all, last) }
-    function onArranging(token, ws, name, all, went) { root.arrange(token, ws, name, all, went) }
+    function onArranging(token, ws, name, all, went, tiles) { root.arrange(token, ws, name, all, went, tiles) }
     function onArranged(token, ws, first) { root.arranged(token, ws, first) }
     function onPartly(token, was, ws) { root.filled(token, was, ws) }
     function onSessionOver(fine) { root.sessionOver(fine) }
@@ -1975,7 +1975,8 @@ Item {
     id: panel
     shown: root.shown || root.standby
     WlrLayershell.namespace: "liftoff"
-    shownKeyboardFocus: root.target === 1 ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // Tiles are split where the focus is, and as long as it is ours alone Hyprland gives it to none of them.
+    shownKeyboardFocus: root.target !== 1 ? WlrKeyboardFocus.None : root.holding && root.arranging.tiles ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive
 
     readonly property var area: root.snap ? root.snap.area : ({ x: 0, y: 0, w: 1, h: 1 })
     // Of the largest screen, not of this window: it has to stay the same while

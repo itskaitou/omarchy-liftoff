@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """liftoff: see, name and arrange Omarchy workspaces from the command line.
 
-Python's standard library and hyprctl, nothing else. Workspace names live in the
+Python's standard library and hyprctl, nothing else. With oma-use there as well, a plan can
+also say how the tiles of a workspace are laid out. Workspace names live in the
 file the overview watches (lib/Names.js has the same rules), so what is named here
 shows there at once, and Hyprland's own workspace names are left alone.
 """
@@ -36,6 +37,7 @@ SESSIONS = os.path.join(CONFIG, "liftoff", "sessions")
 LAST = os.path.join(STATE, "liftoff-last-session.json")
 CHATS = os.path.join(CONFIG, "liftoff", "tuis.d")
 LONGEST = 40
+OMA_USE = "https://github.com/itskaitou/oma-use"
 SIDES = {"left": "l", "right": "r", "top": "u", "bottom": "d", "l": "l", "r": "r", "u": "u", "d": "d", "up": "u", "down": "d"}
 SAID = {"l": "left", "r": "right", "u": "top", "d": "bottom"}
 
@@ -86,7 +88,7 @@ Tidy & Undo
   liftoff tidy context [--template focus] --json   all an agent needs to plan a tidy
   liftoff tidy templates                  ways to arrange: by-project, by-app, focus
   liftoff tidy rules [template]           how you like things arranged
-  liftoff apply [--dry-run] plan.json     moves and names in one go (- is stdin)
+  liftoff apply [--dry-run] plan.json     a whole plan in one go (- is stdin)
   liftoff undo [--dry-run]                take back the last apply, compact or swap
 
 The overview shows what is moved, named or taken back, and you land in the window
@@ -120,6 +122,11 @@ SCHEMA = {
                 },
             },
         },
+        "layouts": {
+            "description": "Done after the moves; needs oma-use (`oma_use` in `liftoff tidy context --json`). Workspace number to how its tiles are laid out: | puts columns side by side, / stacks, ( ) groups, :2 is a weight. All tiles that will be on that workspace have to be in it, or `rest` for those not named. A window that is elsewhere is moved there, a floating one becomes a tile.",
+            "type": "object",
+            "additionalProperties": {"type": "string", "minLength": 1, "description": "like \"0x55d0c0ffee10:2 | 0x55d0c0ffee20/0x55d0c0ffee30\""},
+        },
         "names": {
             "description": "Done last. Workspace number to name (40 characters at most), or null to clear. Those left out keep theirs. A workspace that ends up empty loses its name.",
             "type": "object",
@@ -134,6 +141,10 @@ EXAMPLE = {
     ],
     "names": {"1": "Trading", "2": None},
 }
+LAID_OUT = {"moves": [{"window": "0x55d0c0ffee10", "workspace": 1}], "layouts": {"1": "0x55d0c0ffee10:2 | 0x55d0c0ffee20/0x55d0c0ffee30"}}
+LAYOUTS_HINT = ("oma-use is installed: put \"layouts\" in the plan to say how the tiles of a workspace are laid out, {\"<ws>\": \"<layout>\"}. "
+                "| puts columns side by side, / stacks, ( ) groups, :2 is a weight: \"0xA:2 | 0xB/0xC\" is A on two thirds, B above C on the rest. "
+                "Name every tile that will be there, or use `rest`.")
 
 TOPICS = {
     "help": "liftoff help [command]\n\nThe overview of commands, or all about one of them.",
@@ -203,7 +214,7 @@ The overview comes up to show it, unless you say --background (-b) or --instant.
   liftoff compact --monitor eDP-1""",
     "apply": """liftoff apply [--background | --instant] [--dry-run] [plan.json | -]
 
-Does a whole plan in one go: swaps, then moves, then names. Without a file it is read from
+Does a whole plan in one go: swaps, moves, layouts, then names. Without a file it is read from
 stdin. The plan is checked before anything happens, and what was where is kept first, so
 `liftoff undo` can bring it back. --dry-run only says what would change.
 
@@ -213,15 +224,26 @@ on something else, and you go there instead; the plan is carried out all the sam
 
   --background  nothing of it is seen, and you stay where you are. Also -b, or --instant
 
+Layouts say how the tiles of a workspace are laid out. They need oma-use:
+""" + OMA_USE + """
+  0xA:2 | 0xB/0xC    columns: A on two thirds, B above C on the rest
+  (0xA | 0xB) / 0xC  A and B side by side, C below both
+  0xA | rest         A, and all others there in a stack
+`liftoff undo` brings windows back to their workspaces, not to how the tiles were split.
+
 With something fullscreen in front the overview stays away. JSON: changed, swaps[], moves[],
-names[], shown (the overview showed it), in_front (and you landed in your window; false if you
-went elsewhere, or nothing was shown)
+layouts[] (arranged is false, with error, if one could not be), names[], shown (the overview
+showed it), in_front (and you landed in your window; false if you went elsewhere, or nothing
+was shown)
 
   liftoff apply --dry-run plan.json
   echo '{"names": {"1": "Trading"}}' | liftoff apply
 
 Example:
 """ + json.dumps(EXAMPLE, indent=2) + """
+
+With a layout:
+""" + json.dumps(LAID_OUT, indent=2) + """
 
 JSON Schema:
 """ + json.dumps(SCHEMA, indent=2),
@@ -383,6 +405,8 @@ JSON of `tidy context`:
   templates         name, source, description, path of all
   saved_workspaces  name, slug, windows, apps, open (on which workspace, or null)
   recent_names      names typed in the overview lately, newest first
+  oma_use           whether oma-use is there, so a plan can have layouts
+  layouts_hint      and if so, how to write one
   plan_schema, plan_example  what `liftoff apply` takes""",
     "toggle": """liftoff toggle
 
@@ -426,6 +450,14 @@ def ask(what):
         for w in said:
             (w["workspace"] if what == "clients" else w).setdefault("id", -1)
     return said
+
+
+def ask_option(name):
+    """A word from Hyprland's config, or None."""
+    try:
+        return json.loads(hypr("-j", "getoption", name)).get("str")
+    except (ValueError, AttributeError):
+        return None
 
 
 def session():
@@ -476,7 +508,8 @@ class Desk:
     def __init__(self):
         self.session = session()
         self.monitors = ask("monitors")
-        self.exist = {w["id"]: w["monitor"] for w in ask("workspaces") if w["id"] > 0}
+        spaces = [w for w in ask("workspaces") if w["id"] > 0]
+        self.exist, self.tiling = {w["id"]: w["monitor"] for w in spaces}, {w["id"]: w.get("tiledLayout") for w in spaces}
         self.windows = {}
         self.look()
         self.active = {m["name"]: m["activeWorkspace"]["id"] for m in self.monitors}
@@ -600,14 +633,102 @@ def alone(what="cli", wait=True):
         yield
 
 
+# ---- layouts, with oma-use
+
+def oma_use():
+    """Where it is, or None. Its installer puts it in ~/.local/bin, which not every shell looks in."""
+    return shutil.which("oma-use") or shutil.which("oma-use", path=os.path.join(HOME, ".local/bin"))
+
+
+# As oma-use reads one: what is quoted, or a word. A word after a colon is a weight, but for address:0x...
+WORDS = re.compile(r""":\s*[^\s()|/:'"]+|"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|((?:address:)?[^\s()|/:'"]+)""", re.I)
+
+
+def in_layout(spec, each):
+    """The layout with each(word) in the place of every window in it."""
+    def one(m):
+        word = next((g for g in m.groups() if g is not None), None)
+        return m[0] if word is None else each(re.sub(r"\\(.)", r"\1", word) if m[3] is None else re.sub(r"^address:", "", word, flags=re.I))
+    return WORDS.sub(one, spec)
+
+
+def steps(ws, spec, *more):
+    """What oma-use would have Hyprland do for this layout. It only plans here: by itself it goes to the workspace,
+    and from under the overview it cannot. See lay_lua()."""
+    try:
+        r = subprocess.run([oma_use() or "oma-use", "arrange", "--workspace", str(ws), "--no-restore", "--dry-run", "--json", *more, "--", spec], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Oops(f"oma-use did not answer: {getattr(e, 'strerror', None) or 'it took too long'}") from None
+    with contextlib.suppress(ValueError, AttributeError):
+        ops = json.loads(r.stdout).get("ops") if r.returncode == 0 else None
+        if isinstance(ops, list) and ops and all(isinstance(s, str) for s in ops):
+            return ops
+    why = re.sub(r"^oma-use arrange: ", "", r.stderr.strip())
+    raise Oops(why.splitlines()[-1] if why else "this oma-use does not say what it would do, a newer one may")
+
+
+def at_once(f, items):
+    """f of each, or the Oops that came of it. It takes a moment, and someone may be looking on."""
+    from concurrent.futures import ThreadPoolExecutor  # slow to load, and few plans get here
+
+    def one(item):
+        try:
+            return f(item)
+        except Oops as e:
+            return e
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(one, items))
+
+
+def lay_lua(ws, monitor, windows, ops):
+    """All of a layout in one frame, and everyone is where they were after it. To split a tile it has to have the focus,
+    so its workspace comes to the front meanwhile. Whoever keeps the keyboard to themselves, like a menu, is in the
+    way of that: then it is HELD, and nothing has happened. (A lock screen is no layer, and shows once we try.)"""
+    home = f'do local w = hl.get_workspace("{ws}") if w and w.monitor and w.monitor.name ~= "{monitor}" then hl.dispatch(hl.dsp.workspace.move({{ workspace = "{ws}", monitor = "{monitor}" }})) end end '
+    return ("for _, l in ipairs(hl.get_layers()) do if l.mapped and l.keyboard_interactivity == 1 then error('HELD', 0) end end "
+            "local mine, on, was = hl.get_active_window(), hl.get_active_monitor(), {} "
+            "for _, m in ipairs(hl.get_monitors()) do local w = hl.get_active_workspace(m) if w then was[#was + 1] = { m.name, w.id } end end "
+            "local function op(d) local r = hl.dispatch(d) if type(r) == 'table' and r.ok == false then error(tostring(r.error), 0) end end "
+            "local all = { " + ", ".join(f'"{w}"' for w in windows) + " } "
+            "local fine, why = pcall(function() "
+            "for _, a in ipairs(all) do if #all > 1 and not (mine and mine.address == a) then op(hl.dsp.focus({ window = 'address:' .. a })) "
+            "local now = hl.get_active_window() if not now or now.address ~= a then error('HELD', 0) end break end end "
+            + "".join(f"op({s}) " for s in ops) + "end) "
+            # None of them is left where nobody sees it.
+            f"if not fine then for _, a in ipairs(all) do local w = hl.get_window('address:' .. a) if w and w.workspace and w.workspace.special then hl.dispatch(hl.dsp.window.move({{ workspace = '{ws}', follow = false, window = 'address:' .. a }})) end end end "
+            + (home if monitor else "") +
+            "for _, m in ipairs(was) do local w = hl.get_active_workspace(m[1]) if not w or w.id ~= m[2] then "
+            "hl.dispatch(hl.dsp.focus({ monitor = m[1] })) hl.dispatch(hl.dsp.focus({ workspace = tostring(m[2]) })) end end "
+            "if on then local now = hl.get_active_monitor() if not now or now.name ~= on.name then hl.dispatch(hl.dsp.focus({ monitor = on.name })) end end "
+            "if mine then local w, now, at = hl.get_window('address:' .. mine.address), hl.get_active_window(), hl.get_active_workspace() "
+            "if w and w.workspace and at and w.workspace.id == at.id and not (now and now.address == mine.address) then hl.dispatch(hl.dsp.focus({ window = 'address:' .. mine.address })) end end "
+            "if not fine then error(why, 0) end ")
+
+
+def slides():
+    """Whether going to another workspace is animated. Omarchy has it off."""
+    try:
+        all_ = {a["name"]: a for a in ask("animations")[0]}
+        told = lambda *names: next(all_[n]["enabled"] for n in names if n == "global" or all_[n]["overridden"])
+        return bool(told("workspacesIn", "workspaces", "global") or told("workspacesOut", "workspaces", "global"))
+    except (Oops, LookupError, TypeError, StopIteration):
+        return False
+
+
+# There and back within a frame would then still slide in. So for a moment nothing is animated, and Hyprland ends that itself.
+CALM = ("if hl.get_config('animations.enabled') then hl.config({ animations = { enabled = false } }) liftoff_calm = 0 end "
+        "if liftoff_calm then liftoff_calm = liftoff_calm + 1 local n = liftoff_calm hl.timer(function() if liftoff_calm == n then "
+        "liftoff_calm = nil hl.config({ animations = { enabled = true } }) end end, { timeout = 80, type = 'oneshot' }) end ")
+
+
 # ---- changing things
 
 class Change:
     """Works out all that a set of changes comes to, before any of it happens."""
 
-    def __init__(self, desk, names, swaps=(), moves=(), rename=None, restore=None):
+    def __init__(self, desk, names, swaps=(), moves=(), layouts=None, rename=None, restore=None):
         self.desk, self.old = desk, names
-        self.swaps, self.moves, self.lua = [], [], []
+        self.swaps, self.moves, self.layouts, self.lua = [], [], [], []
         here = [a for a, c in desk.windows.items() if c["workspace"]["id"] == desk.current]
         self.bare = not here
         # On an empty workspace the last one used is somewhere else, and nobody is in it.
@@ -639,7 +760,14 @@ class Change:
             self.went = {was: other.get(n, n) for was, n in self.went.items()}
 
         had = set(at.values())
-        for m in moves:
+        def going():
+            yield from moves
+            for n, spec in (layouts or {}).items():
+                for w in self.placed(n, spec):  # one that is elsewhere by then comes along
+                    if at[w] != n:
+                        yield {"window": w, "workspace": n}
+
+        for m in going():
             w, n, beside, side = m["window"], m["workspace"], m.get("beside"), m.get("side")
             if beside:
                 if beside == w:
@@ -657,6 +785,8 @@ class Change:
                     self.lua.append(f'hl.dispatch(hl.dsp.workspace.move({{ workspace = "{n}", monitor = "{exist[n]}" }})) ')
             for tab in {w, *desk.windows[w].get("grouped", [])}:  # a group stays together
                 at[tab] = n
+        for n, spec in (layouts or {}).items():
+            self.layouts.append(self.layout(n, spec, at))
         now = set(at.values())
         kept = {n: v for n, v in named.items() if n in now or n not in had}
 
@@ -672,11 +802,72 @@ class Change:
         self.at, self.names, self.exist = at, kept, exist
         self.renames = [{"workspace": n, "from": named.get(n), "to": kept.get(n)} for n in sorted({*named, *kept}) if named.get(n) != kept.get(n)]
 
+    def placed(self, n, spec):
+        """The windows a layout names."""
+        found = []
+        in_layout(spec, lambda word: word if word.lower() in ("rest", "*") else found.append(self.desk.window(word)) or "")
+        return found
+
+    def layout(self, n, spec, at):
+        """One layout, checked against what will be on that workspace by then."""
+        desk, named = self.desk, self.placed(n, spec)
+        tabs = lambda a: {a, *desk.windows[a].get("grouped", [])}
+        for i, a in enumerate(named):
+            if at[a] != n:
+                raise Oops(f"{a} is in the layouts of two workspaces.", 2)
+            if any(b in tabs(a) for b in named[:i]):
+                raise Oops(f"{desk.say(a)}\nis in the layout of workspace {n} twice.", 2)
+        known = set().union(*map(tabs, named))
+        others = sorted((a for a, c in desk.windows.items() if at[a] == n and a not in known and not c.get("floating") and not c.get("hidden")), key=lambda a: (desk.windows[a]["at"], a))
+        rest = False
+
+        def each(word):
+            nonlocal rest
+            if word.lower() not in ("rest", "*"):
+                return desk.window(word)
+            rest = True
+            return "(" + "/".join(others) + ")" if others else word
+        said = in_layout(spec, each)
+        if others and not rest:
+            raise Oops(f"The layout of workspace {n} leaves out tiles that will be there. Name them, or put `rest` where they go:\n" + "\n".join("  " + desk.say(a) for a in others), 2)
+        if not named and not others:
+            raise Oops(f"Workspace {n} is empty, there is nothing to lay out.")
+        was = next((o for o, now in self.went.items() if now == n), None)
+        tiling = desk.tiling.get(was) or ask_option("general:layout")
+        if tiling not in (None, "dwindle"):
+            raise Oops(f"Workspace {n} is tiled as {tiling}. Layouts are for dwindle.")
+        return {"workspace": n, "layout": said, "windows": named + (others if rest else [])}
+
+    def check_layouts(self):
+        """Has oma-use read each of them, while nothing has happened yet. What is on the workspace now is not what will be."""
+        for l, ops in zip(self.layouts, at_once(lambda l: steps(l["workspace"], l["layout"], "--append-rest"), self.layouts)):
+            if isinstance(ops, Oops):
+                raise Oops(f"The layout of workspace {l['workspace']}: {ops}", 2)
+
+    def lay_out(self, seen):
+        """One that does not work out leaves the tiles as Hyprland put them. seen: it is, from the overview."""
+        calm = "" if seen or not slides() else CALM
+        for l, ops in zip(self.layouts, at_once(lambda l: steps(l["workspace"], l["layout"]), self.layouts)):
+            why, until = str(ops) if isinstance(ops, Oops) else None, time.monotonic() + 0.6
+            while not why:
+                out = hypr("dispatch", still(calm + lay_lua(l["workspace"], self.exist.get(l["workspace"]), l["windows"], ops)))
+                if out == "ok":
+                    break
+                if not out.endswith("HELD"):  # it may quote all of what it was sent
+                    why = "Hyprland refused: " + short(re.sub(r"^.*\]:\d+: ", "", out, flags=re.S), 200)
+                elif time.monotonic() > until:
+                    why = "something else has the keyboard, like a menu"
+                time.sleep(0.03)
+            l["arranged"] = not why
+            if why:
+                l["error"] = why
+        self.desk.look()
+
     def __bool__(self):
-        return bool(self.lua or self.renames)
+        return bool(self.lua or self.layouts or self.renames)
 
     def result(self, **more):
-        return {"ok": True, "changed": bool(self), "swaps": self.swaps, "moves": self.moves, "names": self.renames, **more}
+        return {"ok": True, "changed": bool(self), "swaps": self.swaps, "moves": self.moves, "layouts": self.layouts, "names": self.renames, **more}
 
     def lines(self):
         out = []
@@ -687,16 +878,18 @@ class Change:
             beside = f", {m['side']} of {m['beside']}" if m["beside"] else ""
             missed = " (not beside it: needs the Hyprland plugin and tiles)" if m.get("placed") is False else ""
             out.append(f"  {m['class'] or '?'} \"{short(m['title'])}\"  {m['from']} -> {m['to']}{beside}{missed}")
+        for l in self.layouts:
+            out.append(f"  workspace {label(l['workspace'], self.names.get(l['workspace']))} is laid out: {l['layout']}" + (f" (it was not: {l['error']})" if l.get("error") else ""))
         for r in self.renames:
             out.append(f"  workspace {r['workspace']} " + (f"is called {r['to']}" if r["to"] else "loses its name") + (f" (was {r['from']})" if r["from"] else ""))
         return out
 
-    def do(self, keep=None):
+    def do(self, keep=None, seen=False):
         """keep: what to call it in the undo file, or None to leave that alone."""
         if keep:
             write(UNDO, {"version": 1, "session": self.desk.session, "what": keep, "time": int(time.time()),
                          "windows": {a: c["workspace"]["id"] for a, c in self.desk.windows.items()},
-                         "names": {str(n): v for n, v in self.old.items()}, "swaps": [[s["from"], s["to"]] for s in self.swaps]})
+                         "names": {str(n): v for n, v in self.old.items()}, "swaps": [[s["from"], s["to"]] for s in self.swaps], "layouts": [l["workspace"] for l in self.layouts]})
         if self.lua:
             dispatch(still("".join(self.lua)))
             until = time.monotonic() + 0.4
@@ -714,6 +907,8 @@ class Change:
                     write_names(self.desk, self.names)
                 raise Oops("Hyprland did not move everything. Still elsewhere:\n" + "\n".join("  " + self.desk.say(a) for a in astray)
                            + ("\nThe names were left as they were." if self.swaps else "") + ("\n`liftoff undo` goes back." if keep else ""))
+        if self.layouts:
+            self.lay_out(seen)
         if self.names != self.old:
             write_names(self.desk, self.names)
 
@@ -721,7 +916,7 @@ class Change:
         """The workspaces it is about, by their numbers afterwards: those that get a window, another number or another
         name. One that is only left by windows is not among them, nor one that is no more."""
         there = {*self.at.values(), *(self.went.get(n, n) for n in self.desk.active.values())}
-        return sorted(({n for was, n in self.went.items() if n != was} | {m["to"] for m in self.moves} | {r["workspace"] for r in self.renames}) & there)
+        return sorted(({n for was, n in self.went.items() if n != was} | {m["to"] for m in self.moves} | {l["workspace"] for l in self.layouts} | {r["workspace"] for r in self.renames}) & there)
 
     def seen_from(self, monitor):
         """Whether any of it shows on this monitor."""
@@ -756,7 +951,7 @@ def show_off(change, o):
         return None
     overview = Overview()
     went = {str(a): b for a, b in change.went.items() if a != b}
-    if not overview.lift("arrange", change.desk.current, "undo" if o.get("undoing") else "", all=[[n, ""] for n in change.touched()], went=went):
+    if not overview.lift("arrange", change.desk.current, "undo" if o.get("undoing") else "", all=[[n, ""] for n in change.touched()], went=went, **({"tiles": True} if change.layouts else {})):
         return None
     said = overview.hear(3, "up", "stayed")
     if not said:
@@ -771,7 +966,7 @@ def carry_out(change, o, keep=None, what="Done."):
     if not o["dry-run"] and change:
         guide = show_off(change, o)
         try:
-            change.do(keep)
+            change.do(keep, guide is not None)
             if guide:
                 about = {*change.touched(), *(change.went.get(m["from"], m["from"]) for m in change.moves)}
                 wake([a for a, c in change.desk.windows.items() if c["workspace"]["id"] in about])
@@ -788,7 +983,7 @@ def carry_out(change, o, keep=None, what="Done."):
             print("Nothing to change.")
         else:
             print("\n".join([("Would change:" if o["dry-run"] else what), *change.lines()]))
-            if keep and not o["dry-run"]:
+            if keep and not o["dry-run"] and (change.lua or change.renames):
                 print("`liftoff undo` takes it back.")
     return finish
 
@@ -1031,7 +1226,7 @@ def plan(desk, p):
         bad("it should be an object")
     for k in p:
         if k not in SCHEMA["properties"]:
-            bad(f"\"{k}\" means nothing, there are swaps, moves and names")
+            bad(f"\"{k}\" means nothing, there are swaps, moves, layouts and names")
     swaps, moves, names = p.get("swaps") or [], p.get("moves") or [], p.get("names") or {}
     if not isinstance(swaps, list) or any(not isinstance(s, list) or len(s) != 2 for s in swaps):
         bad("swaps should be a list of pairs, [[2, 5]]")
@@ -1039,6 +1234,16 @@ def plan(desk, p):
         bad("moves should be a list of objects")
     if not isinstance(names, dict):
         bad('names should be an object, {"1": "Trading"}')
+    layouts = p.get("layouts") or {}
+    if not isinstance(layouts, dict):
+        bad('layouts should be an object, {"1": "0xA:2 | 0xB/0xC"}')
+    for k, v in layouts.items():
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", k):
+            bad(f"\"{k}\" in layouts is not a workspace number")
+        if not isinstance(v, str) or not v.strip():
+            bad(f"layouts[\"{k}\"] should be a layout, like \"0xA:2 | 0xB/0xC\", not {json.dumps(v)}")
+    if layouts and not oma_use():
+        raise Oops(f"Layouts need oma-use, which is not installed: {OMA_USE}\nWithout it, use moves with beside and side. Nothing was changed.")
     out = []
     for i, m in enumerate(moves):
         for k in m:
@@ -1055,7 +1260,7 @@ def plan(desk, p):
     for k in names:
         if not re.fullmatch(r"[1-9][0-9]{0,3}", k):
             bad(f"\"{k}\" in names is not a workspace number")
-    return {"swaps": [[number(n, f"swaps[{i}]") for n in s] for i, s in enumerate(swaps)], "moves": out, "rename": {int(k): check_name(v) for k, v in names.items()}}
+    return {"swaps": [[number(n, f"swaps[{i}]") for n in s] for i, s in enumerate(swaps)], "moves": out, "layouts": {number(int(k), "a workspace in layouts"): v for k, v in layouts.items()}, "rename": {int(k): check_name(v) for k, v in names.items()}}
 
 
 def do_apply(args, o):
@@ -1073,7 +1278,9 @@ def do_apply(args, o):
     p = from_json(text)
     with alone():
         desk = Desk()
-        finish = carry_out(Change(desk, read_names(desk), **plan(desk, p)), o, "apply")
+        change = Change(desk, read_names(desk), **plan(desk, p))
+        change.check_layouts()
+        finish = carry_out(change, o, "apply")
     finish()
 
 
@@ -1098,6 +1305,8 @@ def do_undo(args, o):
         if not o["dry-run"]:
             os.unlink(UNDO)
     finish()
+    if was.get("layouts") and not o["json"]:
+        print("How the tiles were split before is not kept, so that stays as it is.")
     if gone and not o["json"]:
         print(f"{len(gone)} window{'s have' if len(gone) > 1 else ' has'} closed since.")
 
@@ -3021,12 +3230,13 @@ def do_tidy(args, o):
         names = read_names(desk)
         s, kept = state(desk, names), [{k: w[k] for k in ("name", "slug", "windows", "apps", "open")} for w in saved_list(names) if not w.get("error")]
         if o["json"]:
-            show({"state": s, "rules": base, "base_rules": base, "template": chosen, "templates": brief(), "saved_workspaces": kept, "recent_names": recent_names(), "plan_schema": SCHEMA, "plan_example": EXAMPLE})
+            show({"state": s, "rules": base, "base_rules": base, "template": chosen, "templates": brief(), "saved_workspaces": kept, "recent_names": recent_names(),
+                  "oma_use": bool(oma_use()), **({"layouts_hint": LAYOUTS_HINT} if oma_use() else {}), "plan_schema": SCHEMA, "plan_example": EXAMPLE})
         else:
             print(state_text(s), "", "Rules (" + base["path"] + "):", (base["text"] or "none yet").rstrip(), "",
                   *([f"Template {chosen['name']}, which goes before the rules:", chosen["text"].rstrip(), ""] if chosen else []),
                   "Templates: " + ", ".join(templates()), "Saved workspaces: " + (", ".join(w["name"] for w in kept) or "none"),
-                  "Names typed lately: " + (", ".join(recent_names()) or "none"), "", "Then: liftoff apply (format: liftoff help apply)", sep="\n")
+                  "Names typed lately: " + (", ".join(recent_names()) or "none"), *(["", LAYOUTS_HINT] if oma_use() else []), "", "Then: liftoff apply (format: liftoff help apply)", sep="\n")
     else:
         raise Oops(f"liftoff tidy {what}? There is `liftoff tidy context`, `liftoff tidy templates` and `liftoff tidy rules`.", 2)
 

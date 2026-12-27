@@ -9,7 +9,7 @@ const spaces = () => {
   const l = new Map()
   for (const m of D.monitors) l.set(m.active, m.name)
   for (const w of D.windows) if (!w.special) l.set(w.ws, D.homes[w.ws] || D.monitors[0].name)
-  return [...l].map(([id, monitor]) => ({ id, name: String(id), monitor, windows: D.windows.filter(w => w.ws === id && !w.special).length }))
+  return [...l].map(([id, monitor]) => ({ id, name: String(id), monitor, windows: D.windows.filter(w => w.ws === id && !w.special).length, tiledLayout: (D.tiling || {})[id] || D.layout || "dwindle" }))
 }
 // With "dwindle" in the file: tiles as Hyprland has them, a tree for each workspace. A window that is new
 // halves the last tile the long way, place() and resize do what the plugin and Hyprland do.
@@ -58,9 +58,12 @@ else if (what[0] === "clients") out(D.windows.map((w, i) => ({
   address: w.id, mapped: true, workspace: w.special ? { address: special(w), type: "special", name: special(w) } : { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: w.size || [100, 900],
   floating: w.floating === true, hidden: w.hidden === true, fullscreen: w.full || 0, focusHistoryID: i, pid: w.pid || 999999 + i, grouped: w.grouped || []
 })))
+else if (what[0] === "getoption") out({ option: what[1], str: D.layout || "dwindle", set: true })
 else if (what[0] === "plugin") out(D.dwindle ? "Plugin liftoff by someone" : "no plugins loaded")
 else if (what[0] === "dispatch") {
   D.log.push(what[1])
+  // Something else has the keyboard, for so many times.
+  if (D.held > 0 && what[1].includes("HELD")) { D.held--; fs.writeFileSync(file, JSON.stringify(D)); out("error: HELD"); process.exit(1) }
   const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)|p\.place, "(\w+)", "(\w+)", "(\w)"|window\.resize\(\{ x = (-?\d+), y = (-?\d+),( relative = true,)? window = "address:(0x\w+)"|window\.float\(\{ action = "(\w+)", window = "address:(0x\w+)"|window\.move\(\{ x = (-?\d+), y = (-?\d+), window = "address:(0x\w+)"|exec_cmd\("((?:\\.|[^"\\])*)", \{ workspace = "(\d+) silent" \}\)|focus\(\{ monitor = "([\w-]+)" \}\)|window\.close\(\{ window = "address:(0x\w+)" \}\)/g
   for (const [, a, b, ws, id, space, monitor, go, put, onto, side, rx, ry, relative, sized, float, floated, mx, my, moved, line, room, screen, shut] of what[1].matchAll(step)) {
     if (D.deaf) continue

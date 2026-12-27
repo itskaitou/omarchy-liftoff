@@ -546,9 +546,9 @@ Item {
   // Hyprland's own: { do: "open", "focus", "ready" or "cancel", token, ... }.
   // Of a session too, which has all: [[number, name]], and says "part" for each that is done.
   // `liftoff apply` and all else that arranges things: "arrange", with went, { old number: new }, and once
-  // that is done "ready", with ws and first, where to land.
+  // that is done "ready", with ws and first, where to land. With tiles it is about to lay some out, see Liftoff.
   signal wanted(string what, string token, int ws, string name, real wait, var all, bool last)
-  signal arranging(string token, int ws, string name, var all, var went)
+  signal arranging(string token, int ws, string name, var all, var went, bool tiles)
   signal arranged(string token, int ws, string first)
   function hear(text) {
     var d = null
@@ -557,7 +557,7 @@ Item {
     // Windows are about to be closed from there: no pictures of those.
     if (d.do === "closing") hushAll(windows().map(function(t) { return String(t.address) }))
     else if (d.do === "part") fill(d.token, Math.round(d.was) || 0, Math.round(d.ws) || 0)
-    else if (d.do === "arrange") arranging(d.token, Math.round(d.ws) || 0, String(d.name || ""), Array.isArray(d.all) ? d.all : [], d.went || {})
+    else if (d.do === "arrange") arranging(d.token, Math.round(d.ws) || 0, String(d.name || ""), Array.isArray(d.all) ? d.all : [], d.went || {}, d.tiles === true)
     else if (d.do === "ready" && !(arriving && arriving.token === d.token)) arranged(d.token, Math.round(d.ws) || 0, plain(d.first || ""))
     else if (d.do === "ready") built(d.token, Math.round(d.ws) || 0, String(d.first || ""))
     else {
