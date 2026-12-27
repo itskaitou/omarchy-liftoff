@@ -43,7 +43,7 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | Two fingers sideways | go along a column at a time, with more workspaces than fit |
 | Double-click a title bar, or `F2` | name the workspace. Enter keeps it, Esc does not |
 | The bookmark on a title bar | save the workspace, to open it again another day |
-| Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and Enter opens it |
+| Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and Enter opens it: the overview waits until it is all there, then lands on it. Esc meanwhile, and you stay where you are |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |

@@ -202,11 +202,40 @@ Item {
   function found() { return wins.some(hit) || ids.some(meant) }
   function summonOne(s) {
     if (!s || target !== 1 || held || dropped || swapped) return
+    editDone(true)
     // Where you are will do, if there is nothing here.
-    if (cur === snap.cur && !on(cur).length && !named(cur)) { var here = cur; leave(); desktop.openSaved(s.slug, here); return }
-    var n = fresh()
-    if (!n) leave()
-    desktop.openSaved(s.slug, n || 0)
+    var n = cur === snap.cur && !on(cur).length && !named(cur) ? cur : nextFree()
+    if (!desktop.openSaved(s.slug, n)) return
+    summoned = { slug: s.slug, name: s.name, ws: 0, first: "", tries: 0 }
+    query = ""; summon = -1; ring = false
+  }
+  // It is put together out of sight, and we wait up here. Then straight down into it,
+  // unless you went somewhere else meanwhile.
+  property var summoned: null
+  function arrived(slug, ws, first, fine) {
+    var s = summoned
+    if (s && s.slug === slug && !fine) summoned = null
+    if (!fine || !shown || !snap) return
+    var from = {}
+    if (ids.indexOf(ws) === -1) from["p" + ws] = cellOf(ws)
+    follow(from)
+    if (!s || s.slug !== slug) return
+    if (ids.indexOf(ws) === -1) { leave(); desktop.focusWorkspace(ws); return } // on another monitor
+    summoned = Object.assign({}, s, { ws: ws, first: first })
+    descend.restart()
+  }
+  Timer {
+    id: descend // once there are pictures of it
+    interval: 30
+    repeat: true
+    onTriggered: {
+      var s = root.summoned
+      if (!s || !s.ws) { stop(); return }
+      if (root.swiping) return
+      for (var i = 0; i < thumbs.count && s.tries < 12; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === s.ws && !t.ready) { s.tries++; return } }
+      stop()
+      root.jump(s.ws, root.win(s.first) ? s.first : root.favourite(s.ws))
+    }
   }
 
   onIdsChanged: if (editing && ids.indexOf(editing) === -1) editDone(false)
@@ -231,7 +260,7 @@ Item {
     return l.length ? l[0].id : ""
   }
 
-  function follow() {
+  function follow(grown) {
     if (!shown || !desktop) return
     var s = desktop.snapshot()
     if (!s || (snap && s.monitor !== snap.monitor)) return
@@ -242,7 +271,7 @@ Item {
     }
     if (going && target === 0 && s.cur !== going.ws && (s.cur === going.from || sent[s.cur])) goAgain()
     // Until it is dropped, a held window stays where it was picked up.
-    var from = {}
+    var from = grown || {}
     if (dropped) {
       var w = null
       for (var i = 0; i < s.wins.length; i++) if (s.wins[i].id === dropped.id) w = s.wins[i]
@@ -271,6 +300,7 @@ Item {
     function onChanged() { root.follow() }
     function onToggled() { root.toggle() }
     function onKept(ws, fine) { if (root.kept && root.kept.ws === ws) { root.kept = fine ? { ws: ws, done: true } : null; keptOver.interval = 1300; keptOver.restart() } }
+    function onOpened(slug, ws, first, fine) { root.arrived(slug, ws, first, fine) }
     function onCounted(used, there, at) { root.counted(used, there, at) }
     function onRested() { root.prepare() }
     function onWent(n) { root.went(n) }
@@ -651,6 +681,7 @@ Item {
   }
   function aim(to, speed, pace) {
     target = to
+    if (!to) summoned = null
     // Letting go of a slow swipe settles gently; 2 is a brisk drag, 4 a flick, and a
     // key press (no speed at all) wants to be there.
     closeW = pace || 32
@@ -746,10 +777,13 @@ Item {
     goTo(n)
   }
   function pick(id) { var w = win(id); if (w) jump(w.ws, id) }
+  function nextFree() {
+    var plan = Layout.insert(desktop.used().concat(ids), ids[ids.length - 1], Infinity, cur)
+    return plan && !plan.moves.length ? plan.at : desktop.freeWorkspace(cur)
+  }
   function fresh() {
     editDone(true)
-    var plan = Layout.insert(desktop.used().concat(ids), ids[ids.length - 1], Infinity, cur)
-    var n = plan && !plan.moves.length ? plan.at : desktop.freeWorkspace(cur)
+    var n = nextFree()
     if (!n) return 0
     var a = snap.area, d = disp.plus, from = {}
     from["p" + n] = { x: d.x, y: d.y, k: d.nw / a.w, nw: a.w, nh: a.h, o: 1 }
@@ -929,7 +963,7 @@ Item {
       else leave()
       return
     }
-    if (target !== 1 || held) return
+    if (target !== 1 || held || summoned) return
     if ((k === Qt.Key_Return || k === Qt.Key_Enter) && summon >= 0) summonOne(summons[summon])
     else if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look); else { var by = ids.filter(meant)[0]; if (by) jump(by) } }
     else if (k === Qt.Key_Left) arrow(-1, 0)
@@ -2000,6 +2034,8 @@ Item {
         BorderSurface {
           id: searchBox
           z: 950
+          readonly property bool busy: root.summoned !== null
+          readonly property bool asked: busy || root.query !== ""
           readonly property bool found: root.wins.some(root.hit) || root.ids.some(root.meant)
           x: panel.area.x + (panel.area.w - width) / 2
           y: panel.area.y + panel.area.h - height - 18
@@ -2008,10 +2044,10 @@ Item {
           opacity: root.labels
           visible: opacity > 0
           radius: Style.cornerRadius
-          color: root.query ? Commons.Color.menu.background : "transparent"
-          borderSpec: root.query ? Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2))) : Border.none()
+          color: asked ? Commons.Color.menu.background : "transparent"
+          borderSpec: asked ? Border.surfaceSpec("menu", "border", Commons.Color.menu.border, Math.max(1, Style.space(2))) : Border.none()
           Rectangle {
-            visible: root.query === ""
+            visible: !searchBox.asked
             anchors.centerIn: parent
             width: hint.implicitWidth + 20; height: Style.space(26)
             radius: Style.cornerRadius
@@ -2019,7 +2055,7 @@ Item {
           }
           Text {
             id: hint
-            visible: root.query === ""
+            visible: !searchBox.asked
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: strings.t("find.hint")
@@ -2027,19 +2063,19 @@ Item {
             font { family: Style.font.family; pixelSize: Style.font.body }
           }
           Text {
-            visible: root.query !== ""
+            visible: searchBox.asked
             x: 16
-            width: parent.width - go.width - 44
+            width: parent.width - (searchBox.busy ? 32 : go.width + 44)
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: root.query + "▏"
-            elide: Text.ElideLeft
+            text: searchBox.busy ? strings.t("find.opening").arg(root.summoned.name) : root.query + "▏"
+            elide: searchBox.busy ? Text.ElideRight : Text.ElideLeft
             color: Commons.Color.menu.text
             font { family: Style.font.family; pixelSize: Style.font.title }
           }
           Text {
             id: go
-            visible: root.query !== ""
+            visible: root.query !== "" && !searchBox.busy
             anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
             textFormat: Text.PlainText
             text: root.summon >= 0 ? "" : strings.t(parent.found ? "find.go" : "find.none")

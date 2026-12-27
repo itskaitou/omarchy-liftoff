@@ -68,6 +68,7 @@ else if (what[0] === "dispatch") {
       D.windows.forEach(w => { if (w.ws === +a) w.ws = +b })
       D.monitors.forEach(m => { if (m.active === +a) m.active = +b })
       D.homes[b] = D.homes[a]; delete D.homes[a]
+      if (D.trees) { D.trees[b] = D.trees[a]; delete D.trees[a] }
     } else if (ws) {
       const w = D.windows.find(w => w.id === id)
       for (const v of D.windows) if (v === w || (w.grouped || []).includes(v.id)) { if (!spaces().some(s => s.id === +ws)) D.homes[ws] = D.homes[v.ws]; v.ws = +ws }

@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -262,7 +263,8 @@ where that can be told, and otherwise on the last one in their folder; save says
     "open": """liftoff open <name> [--ws N] [--new] [--no-focus] [--wait SECONDS] [--dry-run]
 
 Opens a saved workspace: starts its apps on a free workspace, puts each where it was, and
-names it. If it is open already, goes there instead. The pointer stays.
+names it. You stay where you are until it is all there, and then go to it. If it is open
+already, goes there at once. The pointer stays.
 
   liftoff open trading
   liftoff open trading --ws 4
@@ -1713,39 +1715,78 @@ def lua_text(s):
 
 
 def classes(w):
-    """What the class of its window may be."""
+    """What the class of its window may be, as a pattern for the whole of it. None if there is no telling."""
     if w.get("class"):
-        return lambda c: c == w["class"]
+        return re.escape(w["class"])
     if w["kind"] == "webapp" and w.get("url"):
-        return lambda c: "-" + page(w["url"]) + "-" in c
+        return ".*-" + re.escape(page(w["url"])) + "-.*"
     name = os.path.basename(w.get("app") or (starting(w)[0] or [""])[0]).lower().removesuffix("-stable")
-    return lambda c: bool(name) and (name in c.lower() or c.lower() in name) and c != ""
+    return "(?i).*" + re.escape(name) + ".*" if name else None
 
 
 def bounds(rects):
     return min(r[0] for r in rects), min(r[1] for r in rects), max(r[0] + r[2] for r in rects), max(r[1] + r[3] for r in rects)
 
 
-class Opening:
-    """Windows on their way to a workspace, and to their places there."""
+PATIENCE = 4  # seconds: what is there by then is shown, if nothing else came just now
+PAINT = 0.3  # and what a window needs to draw itself at its new size
+OWN = ("foot", "alacritty", "st", "xterm")  # every window is a process of its own, which goes where it is told to
 
-    def __init__(self, desk, saved, ws):
-        self.desk, self.saved, self.ws = desk, saved, ws
+
+class Opening:
+    """Windows on their way to a workspace, and to their places there. All of that happens out of
+    sight. A workspace that is in front already is put together on another one, which then takes its number."""
+
+    def __init__(self, desk, saved, ws, name, focus):
+        self.desk, self.saved, self.ws, self.name, self.focus = desk, saved, ws, name, focus
         self.windows = every(saved)
         self.before = set(desk.windows)
         self.key = f"{os.getpid()}-{int(time.time())}"
         self.at, self.trouble = {}, {}  # which of the windows -> its address, or what was wrong
+        self.owner = desk.owner(ws)
+        self.on = self.spare(desk) if ws in desk.active.values() else ws
+        self.shown = self.placed = False
+        self.rules = [c for c in dict.fromkeys(classes(w) for w in self.windows if not (w["kind"] == "terminal" and w.get("app") in OWN)) if c]
+
+    def spare(self, desk):
+        """A number nothing uses, of the same ten if there is one: others stand out in the bar."""
+        ten = (self.ws - 1) // 10 * 10
+        return next(n for n in (*range(ten + 1, ten + 11), *range(9000, 9999)) if n not in desk.exist and n != self.ws)
+
+    def rule(self, on):
+        """A program that runs already opens its window itself, wherever the user is. While we wait for one,
+        windows of its class go to the workspace, do not come forward, and are drawn though nobody sees them."""
+        lua = ""
+        for i, c in enumerate(self.rules):
+            for name, does in (("open", f'workspace = "{self.on} silent", no_initial_focus = true'), ("calm", "focus_on_activate = false, render_unfocused = true")):
+                lua += f'hl.window_rule({{ name = "liftoff-{name}-{i}", ' + (f'enabled = true, match = {{ class = {lua_text(c)} }}, {does}' if on else "enabled = false") + " }) "
+        return lua
 
     def start(self):
-        for i, w in enumerate(self.windows):
-            args, at, note = starting(w)
+        going = [starting(w) for w in self.windows]
+        if self.rules:
+            # Hyprland ends them itself, should this command not live to do it.
+            late = int((float(self.wait) * (len(going) + 1) + PATIENCE) * 1000)
+            dispatch(f'function() liftoff_opening = "{self.key}" {self.rule(True)}'
+                     f'hl.timer(function() if liftoff_opening == "{self.key}" then {self.rule(False)}end end, {{ timeout = {late}, type = "oneshot" }}) end')
+        for i, (args, at, note) in enumerate(going):
             if note:
                 self.trouble[i] = note
             if args:
                 # By Hyprland, so that it is no child of this command, and has none of what is set in the shell here.
                 line = f"cd {shlex.quote(at)}; exec env LIFTOFF_OPEN={self.key}.{i} {shlex.join(args)}"
-                dispatch(f'hl.dsp.exec_cmd({lua_text(line)}, {{ workspace = "{self.ws} silent" }})')
-        return [i for i, w in enumerate(self.windows) if starting(w)[0]]
+                dispatch(f'hl.dsp.exec_cmd({lua_text(line)}, {{ workspace = "{self.on} silent" }})')
+        return [i for i, g in enumerate(going) if g[0]]
+
+    def run(self, wait):
+        self.wait = wait
+        try:
+            self.follow(self.start(), wait)
+        finally:
+            if self.rules:
+                dispatch(f'function() if liftoff_opening == "{self.key}" then liftoff_opening = nil {self.rule(False)}end end')
+            if self.at and not self.shown:  # something went wrong: what did come is not left behind
+                self.reveal()
 
     def whose(self, address, waiting):
         """Which of those still to come this new window is: it was started by us, or it has the right class,
@@ -1758,12 +1799,13 @@ class Opening:
             m = None
         if m and int(m[1]) in waiting:
             return int(m[1])
-        alike = [i for i in waiting if classes(self.windows[i])(c["class"])]
+        alike = [i for i in waiting if re.fullmatch(classes(self.windows[i]) or "", c["class"])]
         return next((i for i in alike if self.windows[i].get("title") == c["title"]), alike[0] if alike else None)
 
-    def follow(self, waiting, wait, came):
+    def follow(self, waiting, wait):
         """Until all are there, or nothing has come for a while."""
-        waiting, last, settled = list(waiting), time.monotonic(), True
+        waiting, began = list(waiting), time.monotonic()
+        last, settled = began, True
         while waiting:
             self.desk.look()
             for a in [a for a in self.desk.windows if a not in self.before and a not in self.at.values()]:
@@ -1772,19 +1814,80 @@ class Opening:
                     continue
                 self.at[i] = a
                 waiting.remove(i)
-                if self.desk.windows[a]["workspace"]["id"] != self.ws:
-                    dispatch(still(move_lua(a, self.ws)))
-                came()
+                if self.desk.windows[a]["workspace"]["id"] != self.on:
+                    dispatch(still(move_lua(a, self.on)))
+                if len(self.at) == 1:
+                    self.home()
                 last, settled = time.monotonic(), False
-            if not settled and waiting and time.monotonic() - last > 0.3:
-                self.arrange()  # what is there need not wait for a slow one
+            now = time.monotonic()
+            if waiting and self.at and not self.shown and now - began > PATIENCE and now - last > 1:
+                self.finish()  # what is there need not wait for a slow one
                 settled = True
-            if time.monotonic() - last > wait:
+            elif waiting and self.shown and not settled and now - last > 0.3:
+                self.arrange()
+                settled = True
+            if now - last > wait:
                 break
-            time.sleep(0.04)
+            time.sleep(0.03)
         for i in waiting:
             self.trouble[i] = f"It did not open within {wait:g} seconds."
-        return self.arrange(tabs=True)
+        if self.at:
+            self.finish()
+
+    def finish(self):
+        """Everything in its place, and then to be seen, once."""
+        if not self.shown:
+            self.group()
+            self.home()
+        self.placed = self.arrange()
+        if not self.shown:
+            time.sleep(PAINT)
+            self.reveal()
+        self.group()  # tabs that came late
+        self.desk.look()
+
+    def home(self):
+        """On the monitor it belongs to, with its name if that is its number already."""
+        with alone():
+            now = Desk()
+            if self.on not in now.exist:
+                return
+            if self.owner and now.exist[self.on] != self.owner:
+                dispatch(still(f'hl.dispatch(hl.dsp.workspace.move({{ workspace = "{self.on}", monitor = "{self.owner}" }})) '))
+            have = read_names(now)
+            if self.on == self.ws and not have.get(self.ws):
+                write_names(now, {**have, self.ws: self.name})
+
+    def reveal(self):
+        """All in one go, so there is nothing to see in between."""
+        with alone():
+            now, lua = Desk(), ""
+            self.shown = True
+            if self.on not in now.exist:
+                return
+            seen = self.on != self.ws and self.ws in now.active.values()
+            if self.on != self.ws:
+                if any(c["workspace"]["id"] == self.ws for c in now.windows.values()):
+                    self.ws, seen = self.on, False  # something else was opened there meanwhile
+                else:
+                    lua = (renumber_lua(self.ws, self.spare(now)) if self.ws in now.exist else "") + renumber_lua(self.on, self.ws)
+                    self.on = self.ws
+            if self.focus or seen:
+                front = next((m["name"] for m in now.monitors if m["focused"]), None)
+                away = self.owner and self.owner != front
+                first_ = next((a for _, a in sorted(self.at.items()) if a in now.windows), None)
+                lua += f'hl.dispatch(hl.dsp.focus({{ monitor = "{self.owner}" }})) ' if away else ""
+                lua += f'hl.dispatch(hl.dsp.focus({{ workspace = "{self.ws}" }})) '
+                if self.focus and first_:
+                    lua += f'hl.dispatch(hl.dsp.focus({{ window = "address:{first_}" }})) '
+                elif away and not self.focus:
+                    lua += f'hl.dispatch(hl.dsp.focus({{ monitor = "{front}" }})) '
+            if lua:
+                dispatch(still(lua))
+            now = Desk()
+            have = read_names(now)
+            if self.ws in now.exist and not have.get(self.ws):
+                write_names(now, {**have, self.ws: self.name})
 
     def rect(self, a):
         c = self.desk.windows[a]
@@ -1823,10 +1926,10 @@ class Opening:
         a, b = (bounds([self.rect(l["address"]) for l in leaves(node[k])]) for k in "ab")
         return abs(by) < 6 and a[i + 2] <= b[i] + 2 and self.right(node["a"]) and self.right(node["b"])
 
-    def arrange(self, tabs=False):
+    def arrange(self):
         """Gives every window its place. False if the tiles could not be, which takes the plugin and the dwindle layout."""
         self.desk.look()
-        on = next((w["monitor"] for w in ask("workspaces") if w["id"] == self.ws), None)
+        on = next((w["monitor"] for w in ask("workspaces") if w["id"] == self.on), None)
         area = area_of(next((m for m in self.desk.monitors if m["name"] == on), self.desk.monitors[0]))
         lua = ""
         for i, w in enumerate(self.windows):
@@ -1867,20 +1970,28 @@ class Opening:
             put(root)
             tune(root)
             fine = self.right(root)
-        if tabs:
-            self.group()
         return fine
 
     def group(self):
-        """Tabs go behind the window they were behind. Hyprland does that only on a workspace in sight."""
+        """Tabs go behind the window they were behind. Out of sight Hyprland does that only for a window coming
+        to a workspace with one other on it, so they meet on one of their own."""
+        self.desk.look()
         for i, w in enumerate(self.windows):
-            for t in w.get("tabs") or []:
-                a, b = self.at.get(i), self.at.get(next(k for k, v in enumerate(self.windows) if v is t))
-                if a in self.desk.windows and b in self.desk.windows and not self.desk.windows[a]["floating"]:
-                    if not self.desk.windows[a].get("grouped"):
-                        dispatch(f'hl.dsp.group.toggle({{ window = "address:{a}" }})')
-                    dispatch(still(place_lua(b, a, "r") + f'hl.dispatch(hl.dsp.window.move({{ into_group = "l", window = "address:{b}" }})) '))
-                    self.desk.look()
+            a = self.at.get(i)
+            tabs = [self.at.get(next(k for k, v in enumerate(self.windows) if v is t)) for t in w.get("tabs") or []]
+            have = self.desk.windows.get(a)
+            tabs = [t for t in tabs if t in self.desk.windows and have and t not in have.get("grouped", [])]
+            if not tabs or have["floating"]:
+                continue
+            open_ = "" if have.get("grouped") else f'hl.dispatch(hl.dsp.group.toggle({{ window = "address:{a}" }})) '
+            if not self.shown:
+                aside = next(n for n in range(9000, 9999) if n not in Desk().exist)
+                dispatch(still('local key = "group.group_on_movetoworkspace" local was = hl.get_config(key) hl.config({ group = { group_on_movetoworkspace = true } }) pcall(function() '
+                               + move_lua(a, aside) + open_ + "".join(move_lua(t, aside) for t in tabs) + "end) hl.config({ group = { group_on_movetoworkspace = was } }) "
+                               + "".join(move_lua(t, self.on) for t in (a, *tabs)) + f'hl.dispatch(hl.dsp.group.active({{ index = 1, window = "address:{a}" }})) '))
+            else:
+                dispatch(still(open_ + "".join(place_lua(t, a, "r") + f'hl.dispatch(hl.dsp.window.move({{ into_group = "l", window = "address:{t}" }})) ' for t in tabs)))
+            self.desk.look()
 
 
 def room_for(desk, names, wanted):
@@ -1937,35 +2048,13 @@ def do_open(args, o):
                 else:
                     print(f"Would open {name} on workspace {ws}:", *(f"  {say_window(w)}" + (f"\n      {shlex.join(run)}" if run else "") + (f"\n      {note}" if note else "") for w, run, _, note in plans), sep="\n")
                 return
-            was = desk.current
-            owner = desk.owner(ws)
-            if not o["no-focus"] and ws != was:  # on the monitor it belongs to
-                to = f'hl.dispatch(hl.dsp.focus({{ monitor = "{owner}" }})) ' if owner and owner != desk.exist.get(was) else ""
-                dispatch(still(to + f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) '))
-
-            def call_it():
-                now = Desk()
-                have = read_names(now)
-                if owner and now.exist.get(ws, owner) != owner:
-                    dispatch(f'hl.dsp.workspace.move({{ workspace = "{ws}", monitor = "{owner}" }})')
-                if ws in now.exist and not have.get(ws):
-                    write_names(now, {**have, ws: name})
-            call_it()  # one that is not there yet gets it with its first window
-
-        opening = Opening(desk, saved, ws)
-
-        def came():
-            if len(opening.at) == 1:
-                with alone():
-                    call_it()
-        placed = opening.follow(opening.start(), wait, came)
+        opening = Opening(desk, saved, ws, name, not o["no-focus"])
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # and still tidy up
+        opening.run(wait)
 
         now = Desk()
+        ws, placed = opening.ws, opening.placed
         mine = [a for _, a in sorted(opening.at.items()) if a in now.windows]
-        if o["no-focus"] and now.current == ws != was and was > 0:
-            dispatch(still(f'hl.dispatch(hl.dsp.focus({{ workspace = "{was}" }})) '))
-        elif not o["no-focus"] and now.current == ws and mine and not any(now.windows[a].get("focusHistoryID") == 0 for a in mine):
-            dispatch(still(f'hl.dispatch(hl.dsp.focus({{ window = "address:{mine[0]}" }})) '))
 
     missing = [i for i in range(len(windows)) if i not in opening.at]
     if o["json"]:

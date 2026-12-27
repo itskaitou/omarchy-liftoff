@@ -123,7 +123,7 @@ Item {
     var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = root.windows()
     for (var i = 0; i < all.length; i++) {
       var t = all[i], o = t.lastIpcObject, ws = o && o.workspace
-      if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id) continue
+      if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id || (building && !building[plain(t.address)])) continue
       if (o.hidden || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
       if (ids.indexOf(ws.id) === -1) ids.push(ws.id)
       wins.push({
@@ -283,16 +283,54 @@ Item {
     stdout: StdioCollector { id: keptText }
     onExited: function(code) { if (code) root.complain(keptText.text); root.kept(ws, code === 0); root.loadSaved() }
   }
-  // On workspace n, which nothing is on, or one that is free.
+  // On workspace n, which nothing is on, or one that is free. The command puts it
+  // together out of sight and goes nowhere: until that is done, what is new is
+  // left out here too. Says `opened` when there is something to go to.
+  signal opened(string slug, int ws, string first, bool fine)
+  property var building: null // the windows there were before
   function openSaved(slug, n) {
-    if (opening.running) return
-    opening.command = [root.command, "open", "--json"].concat(n > 0 ? ["--ws=" + Math.round(n)] : [], ["--", slug])
+    if (opening.running) return false
+    var had = {}
+    windows().forEach(function(t) { had[plain(t.address)] = true })
+    building = had
+    opening.slug = slug
+    opening.ws = n
+    opening.first = ""
+    opening.command = [root.command, "open", "--no-focus", "--json"].concat(n > 0 ? ["--ws=" + Math.round(n)] : [], ["--", slug])
     opening.running = true
+    openLate.restart()
+    return true
   }
   Process {
     id: opening
+    property string slug: ""
+    property int ws: 0
+    property string first: ""
     stdout: StdioCollector { id: openText }
-    onExited: root.complain(openText.text)
+    onExited: {
+      var d = null
+      try { d = JSON.parse(openText.text) } catch (e) {}
+      root.complain(openText.text)
+      if (!root.building) return // what was there has been shown already
+      openLate.stop()
+      if (!d || !d.ok) { root.building = null; root.opened(slug, 0, "", false); return }
+      ws = d.workspace
+      var w = (d.windows || []).filter(function(w) { return w.address })[0]
+      first = w ? root.plain(w.address) : ""
+      root.refresh()
+      openShow.restart()
+    }
+  }
+  // The command arranges what it has after four seconds, and waits on for the rest.
+  Timer {
+    id: openLate
+    interval: 5000
+    onTriggered: if (root.building && root.windows().some(function(t) { return !root.building[root.plain(t.address)] && root.workspaceOf(t) === opening.ws })) { root.refresh(); openShow.restart() }
+  }
+  Timer {
+    id: openShow // Hyprland has said by now where everything is
+    interval: 90
+    onTriggered: { root.building = null; root.opened(opening.slug, opening.ws, opening.first, true); if (!root.watching) root.rested() }
   }
   // The overview is gone by the time something turns out not to open.
   function complain(text) {

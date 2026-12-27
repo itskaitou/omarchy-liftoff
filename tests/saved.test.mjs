@@ -116,12 +116,23 @@ test("open: written by hand, on the next free one, where every split goes", () =
   const ran = d.now().ran; assert.equal(ran[0], "brave --app=https://example.com/charts"); assert.ok(ran[1].startsWith("foot --working-directory=" + d.at("api") + " /bin/bash -ic ") && ran[1].includes("nvim") && ran[1].includes("exec /bin/bash")); assert.equal(ran[2], `foot '--working-directory=${d.at("web app")}'`)
   const [web, a, b] = rects(d.on(2))
   assert.ok(Math.abs(web[2] - 470) < 3 && web[0] === 5 && Math.abs(a[3] - 662) < 3 && a[0] === b[0] && a[1] < b[1], JSON.stringify([web, a, b]))
-  assert.ok(d.now().log.filter(l => !l.includes("exec_cmd") && !l.includes("workspace.move")).every(l => l.includes("no_warps = true")), "the pointer stays")
+  assert.ok(d.now().log.filter(l => !l.includes("exec_cmd") && !l.includes("window_rule")).every(l => l.includes("no_warps = true")), "the pointer stays")
   // again: only goes there
   d.set(q => { q.monitors[0].active = 1; q.log = [] }); const n = d.now().windows.length
   assert.deepEqual([d.json(["open", "trad"]).action, d.now().monitors[0].active, d.now().windows.length], ["focused", 2, n]); assert.ok(d.now().log.every(l => l.includes("no_warps = true")))
   d.set(q => { q.monitors[0].active = 1 }); assert.equal(d.json(["open", "trading", "--no-focus"]).action, "focused"); assert.equal(d.now().monitors[0].active, 1)
   const two = d.json(["open", "trading", "--new"]); assert.deepEqual([two.action, two.workspace, two.name], ["opened", 4, "Trading 2"]); assert.deepEqual(d.names(), { 2: "Trading", 4: "Trading 2" })
+})
+test("open: out of sight, and then all of it at once", () => {
+  const goes = d => d.now().log.filter(l => /dsp\.focus\(\{ workspace/.test(l)), rules = (d, on) => d.now().log.filter(l => l.includes("window_rule") && l.includes("enabled = " + on))
+  const d = desk({ windows: [{ id: "0xa1", ws: 1, cls: "foot", title: "busy" }], shy: ["brave"] }); d.put("trading", TRIO); d.json(["open", "trading"])
+  const log = d.now().log; assert.equal(goes(d).length, 1); assert.equal(log.indexOf(goes(d)[0]), log.findLastIndex(l => l.includes("hl.dispatch(")), "going there is the last thing that happens")
+  assert.match(rules(d, true)[0], /class = "\.\*-example\\092\.com__charts-\.\*" \}, workspace = "2 silent", no_initial_focus = true/); assert.ok(!/ enabled = true/.test(log.at(-1)) && / enabled = false/.test(log.at(-1)), "and the rules are gone after it")
+  // The empty one in front: on another number until it is done, and with that one's number then.
+  const e = desk({ monitors: [{ name: "eDP-1", active: 4, focused: true }] }); e.put("trading", TRIO); const o = e.json(["open", "trading"])
+  assert.deepEqual([o.workspace, o.arranged, e.on(4).length, e.now().windows.length, e.now().monitors[0].active], [4, true, 3, 3, 4]); assert.deepEqual(e.names(), { 4: "Trading" })
+  assert.ok(e.now().log.filter(l => l.includes("exec_cmd")).every(l => l.includes('"1 silent"'))); assert.equal(goes(e).length, 1); assert.match(goes(e)[0], /workspace = "4", id = 2 [\s\S]*workspace = "1", id = 4 [\s\S]*focus/)
+  const n = desk({ monitors: [{ name: "eDP-1", active: 4, focused: true }] }); n.put("none", { layout: { exec: ["no-such-app"] } }); n.run(["open", "none", "--ws", "6"]); assert.equal(n.now().monitors[0].active, 4, "nothing came: you stay"); assert.deepEqual(n.names(), {})
 })
 test("open: --ws, --no-focus, --dry-run", () => {
   const d = desk({ windows: [{ id: "0xa1", ws: 1, cls: "foot", title: "busy" }] }); d.put("trading", TRIO)
