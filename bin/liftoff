@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,7 @@ TIDY = os.path.join(CONFIG, "liftoff-tidy")
 RULES = os.path.join(TIDY, "default.md")
 OLD_RULES = os.path.join(CONFIG, "liftoff-tidy.md")
 SAVED = os.path.join(CONFIG, "liftoff", "workspaces")
+CHATS = os.path.join(CONFIG, "liftoff", "tuis.d")
 LONGEST = 40
 SIDES = {"left": "l", "right": "r", "top": "u", "bottom": "d", "l": "l", "r": "r", "u": "u", "d": "d", "up": "u", "down": "d"}
 SAID = {"l": "left", "r": "right", "u": "top", "d": "bottom"}
@@ -232,8 +234,31 @@ edit or write yourself:
   class   of the window, if it cannot be guessed; title is only for you to read
 
 A browser window is saved without its address, which cannot be seen from outside: fill in
-"url". Of what runs in a terminal only editors, with their files, and the likes of lazygit
-are kept. Nothing from the environment is saved, nor options that look like a secret.""",
+"url". Of what runs in a terminal only editors, with their files, the likes of lazygit, and
+chats are kept. Nothing from the environment is saved, nor options that look like a secret.
+
+Chats: claude, codex, omp, pi, opencode, gemini and aider open again on the chat they were on
+where that can be told, and otherwise on the last one in their folder; save says which.
+
+  Any other: a file in """ + CHATS.replace(HOME, "~") + """/, like my-tui.json, which
+  also goes before what is built in. Every key but match, and one of resume and continue, can
+  be left out:
+
+  {
+    "match": "my-tui",
+    "id_flags": ["--resume", "-r"],
+    "fd_regex": "/sessions/([A-Za-z0-9_-]+)\\\\.jsonl$",
+    "resume": ["my-tui", "--resume", "{id}"],
+    "continue": ["my-tui", "--continue"]
+  }
+
+  id_flags  what the id follows on its command line
+  fd_regex  finds the id in the path of a file it holds open
+
+  Or the program says so itself, which goes before all else and is right after a change of chat
+  too: while it runs it keeps a file $XDG_RUNTIME_DIR/liftoff/resume/<its pid>, with
+  {"cmd": ["my-tui", "--resume", "42"], "cwd": "/home/me/project"}, or only the list. Write it
+  anew when the chat changes (to another file, then rename), and remove it at the end.""",
     "open": """liftoff open <name> [--ws N] [--new] [--no-focus] [--wait SECONDS] [--dry-run]
 
 Opens a saved workspace: starts its apps on a free workspace, puts each where it was, and
@@ -1088,7 +1113,240 @@ def running(pid, table, kids):
     return [name] if name in TUIS else None
 
 
-def describe_window(c, table, kids, shared, before):
+# ---- chats in terminals
+#
+# Which chat a coding agent in a terminal is on, and the command that goes back to it. Asked in this
+# order: the program itself, by a file it keeps while it runs; the user's own adapters; those here.
+
+_ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# id_flags come before the id on a command line, fd_regex finds it in the path of a file held open. With
+# path, a session may be named by its file too; with id, only an id like that will do. once: what runs and
+# ends, which is no chat.
+ADAPTERS = [
+    {"match": ["claude"], "id_flags": ["--resume", "-r", "--session-id"], "fd_regex": rf"/projects/[^/]+/({_ID})\.jsonl$",
+     "resume": ["claude", "--resume", "{id}"], "continue": ["claude", "--continue"],
+     "once": ["-p", "--print", "mcp", "config", "doctor", "update", "install", "plugin", "auth", "setup-token", "agents"]},
+    {"match": ["codex"], "id_flags": ["resume"], "fd_regex": rf"/sessions/(?:\d+/)*rollout-[^/]*?({_ID})\.jsonl$",
+     "resume": ["codex", "resume", "{id}"], "continue": ["codex", "resume", "--last"],
+     "once": ["exec", "e", "review", "login", "logout", "mcp", "mcp-server", "app-server", "apply", "completion", "sandbox", "cloud"]},
+    {"match": ["omp"], "id_flags": ["--resume", "-r", "--session", "--restore", "--session-id"], "fd_regex": r"/sessions/[^/]+/[^/]*_([A-Za-z0-9-]+)\.jsonl$", "path": True,
+     "resume": ["omp", "--resume", "{id}"], "continue": ["omp", "--continue"], "once": ["-p", "--print", "--export"]},
+    # Its --resume takes no id, that only opens a list.
+    {"match": ["pi"], "id_flags": ["--session", "--session-id"], "fd_regex": r"/sessions/[^/]+/[^/]*_([A-Za-z0-9-]+)\.jsonl$", "path": True,
+     "resume": ["pi", "--session", "{id}"], "continue": ["pi", "--continue"],
+     "once": ["-p", "--print", "--export", "--list-models", "--no-session", "install", "remove", "uninstall", "update", "list", "config", "auth", "mcp"]},
+    {"match": ["opencode"], "id_flags": ["-s", "--session"], "fd_regex": r"/(ses_[A-Za-z0-9]+)(?:\.json)?$",
+     "resume": ["opencode", "-s", "{id}"], "continue": ["opencode", "-c"],
+     "once": ["run", "serve", "web", "acp", "mcp", "debug", "providers", "auth", "agent", "upgrade", "uninstall", "models", "stats", "export", "import", "github", "session", "plugin", "plug", "db"]},
+    # A number here is a place in a list, which is another chat tomorrow.
+    {"match": ["gemini"], "id_flags": ["--resume", "-r"], "id": _ID, "resume": ["gemini", "--resume", "{id}"], "continue": ["gemini", "--resume", "latest"],
+     "once": ["-p", "--prompt", "--list-sessions", "--delete-session", "mcp", "extensions", "skills", "hooks"]},
+    {"match": ["aider"], "continue": ["aider", "--restore-chat-history"], "files": True, "once": ["-m", "--message", "--msg", "-f", "--message-file"]},
+]
+RUNTIMES = re.compile(r"node|nodejs|bun|bunx|deno|npx|npm|pnpm|yarn|tsx|uv|uvx|pipx|python[\d.]*")
+# Packages whose script is only called cli.js or so.
+PACKAGES = {"@oh-my-pi/pi-coding-agent": "omp", "@earendil-works/pi-coding-agent": "pi", "@mariozechner/pi-coding-agent": "pi", "@anthropic-ai/claude-code": "claude",
+            "@openai/codex": "codex", "@google/gemini-cli": "gemini", "opencode-ai": "opencode", "aider-chat": "aider"}
+
+
+def adapters():
+    """The user's own, by file name, then those here; and what is wrong with the user's."""
+    own, notes = [], []
+    try:
+        files = sorted(f for f in os.listdir(CHATS) if f.endswith(".json") and not f.startswith("."))
+    except OSError:
+        files = []
+
+    def texts(v):
+        return isinstance(v, list) and bool(v) and all(isinstance(a, str) and a for a in v)
+    for f in files:
+        try:
+            with open(os.path.join(CHATS, f), encoding="utf-8") as h:
+                found = json.load(h)
+            for e in found if isinstance(found, list) else [found]:
+                if not isinstance(e, dict):
+                    raise ValueError("it should be an object, or a list of them")
+                e = {k: v for k, v in e.items() if k in ("match", "id_flags", "fd_regex", "resume", "continue") and v is not None}
+                if isinstance(e.get("match"), str):
+                    e["match"] = [e["match"]]
+                for k in ("match", "id_flags", "resume", "continue"):
+                    if k in e and not texts(e[k]):
+                        raise ValueError(f"{k} should be a list of text")
+                if "match" not in e or not ("resume" in e or "continue" in e):
+                    raise ValueError("it needs match, and resume or continue")
+                if "resume" in e and not any("{id}" in a for a in e["resume"]):
+                    raise ValueError('resume has no "{id}" in it')
+                if "fd_regex" in e and (not isinstance(e["fd_regex"], str) or re.compile(e["fd_regex"]).groups < 1):
+                    raise ValueError("fd_regex should be a pattern with the id in (brackets)")
+                own.append(e)
+        except (OSError, ValueError, RecursionError, re.error) as e:
+            notes.append(f"{tilde(os.path.join(CHATS, f))} is left out: {e}.")
+    return own + ADAPTERS, notes
+
+
+def programs(args):
+    """What a command line may be called, the likeliest first, and what follows that: for node and
+    the like it is the script that counts."""
+    if not args:
+        return [], []
+    base = os.path.basename(args[0]).removesuffix(".exe")
+    if not RUNTIMES.fullmatch(base):
+        return [base.lstrip("-")], args[1:]
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if a in ("-e", "--eval", "-c", "-p", "--print"):
+            return [], []  # code, not a script
+        if a in ("-r", "--require", "--import", "--loader", "--experimental-loader", "--env-file", "--from", "--with", "--python", "-X", "-W", "--package"):
+            i += 2
+        elif a.startswith("-") or i <= 2 and a in ("run", "x", "exec", "dlx", "tool"):
+            i += 1
+        else:
+            break
+    if i >= len(args):
+        return [], []
+    script = args[i]
+    base = os.path.basename(script)
+    called = [base, re.sub(r"(?<=\w)@[^/@]*$", "", base)]  # npx omp@latest
+    bare = re.sub(r"\.([cm]?[jt]s|exe)$", "", base)
+    if bare != "pi":  # pi.js is anybody's
+        called.append(bare)
+    called += [name for package, name in PACKAGES.items() if re.search(rf"(^|/){re.escape(package)}(@[^/]*)?(/|$)", script)]
+    return list(dict.fromkeys(called)), args[i + 1:]
+
+
+def below(pid, kids):
+    """A process and all under it, level by level."""
+    out = [pid]
+    for p in out:
+        out += [k for k in sorted(kids.get(p, [])) if k not in out]
+    return out
+
+
+def stat_of(pid):
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            return f.read().rpartition(")")[2].split()
+    except OSError:
+        return []
+
+
+def terminal_of(pid):
+    return (stat_of(pid) + ["0"] * 5)[4]
+
+
+def began(pid):
+    """When a process started, in seconds since 1970, or 0."""
+    try:
+        ticks = int(stat_of(pid)[19])
+        with open("/proc/stat", encoding="utf-8") as f:
+            return int(re.search(r"^btime (\d+)", f.read(), re.M)[1]) + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, TypeError):
+        return 0
+
+
+def told(pid):
+    """What a program says itself about how to come back to where it is: command, folder, and whether
+    something secret was left out. None if it says nothing, or nothing of use."""
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "liftoff", "resume", str(pid))
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as f:
+            s = os.fstat(fd)
+            # One from before the process is of another that had its number.
+            if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or s.st_size > 65536 or s.st_mtime < began(pid) - 10:
+                return None
+            d = json.loads(f.read(65537))
+    except (OSError, ValueError, RecursionError):
+        return None
+    d = {"cmd": d} if isinstance(d, list) else d if isinstance(d, dict) else {}
+    cmd, at = d.get("cmd"), d.get("cwd")
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(a, str) and len(a) < 4096 and a.isprintable() for a in cmd) or not cmd[0] or cmd[0].startswith("-") or LOOKS_SECRET.search(cmd[0]) or "=" in cmd[0]:
+        return None
+    rest, lost = clean_args(cmd[1:])
+    at = os.path.expanduser(at) if isinstance(at, str) and "\0" not in at else ""
+    return [cmd[0], *rest], at if os.path.isabs(at) and os.path.isdir(at) else None, lost
+
+
+def chat_id(e, args, pids, at):
+    """The id of the chat, if it is certain: one session file is open, or it is on the command line."""
+    def fits(v):
+        if e.get("path") and ("/" in v or v.endswith(".jsonl")):
+            v = os.path.normpath(os.path.join(at, os.path.expanduser(v)))
+            return v if os.path.isfile(v) and v.isprintable() and not LOOKS_SECRET.search(v) else None
+        return v if re.fullmatch(e.get("id") or r"[A-Za-z0-9][\w.:@+-]{0,199}", v) and not secret(v) else None
+    # An open file is of now, the command line of when it started.
+    for p in pids if e.get("fd_regex") else ():
+        found = set()
+        with contextlib.suppress(OSError):
+            for fd in os.listdir(f"/proc/{p}/fd"):
+                with contextlib.suppress(OSError):
+                    m = re.search(e["fd_regex"], os.readlink(f"/proc/{p}/fd/{fd}"))
+                    if m and m[1]:
+                        found.add(m[1])
+        if found:
+            one = fits(found.pop()) if len(found) == 1 else None
+            if one:
+                return one
+            break
+    if "--" in args:
+        args = args[:args.index("--")]
+    # A fork gets an id of its own, and the one it is of is not it.
+    flags = [f for f in e.get("id_flags", []) if f == "--session-id" or not any(a.startswith("--fork") for a in args)]
+    out = None
+    for i, a in enumerate(args):
+        flag, eq, value = a.partition("=")
+        if a in flags and i + 1 < len(args):
+            out = fits(args[i + 1]) or out
+        elif eq and flag in flags:
+            out = fits(value) or out
+    return out
+
+
+def chat(pid, table, kids, known):
+    """The chat in a terminal: the command that goes back to it, its folder, and what to know about that.
+    None if there is none."""
+    inner = front(pid, table, kids)
+    if not inner:  # one that was started without a shell
+        direct = kids.get(pid, [])
+        inner = direct[0] if len(direct) == 1 and not is_shell(table[direct[0]][1]) else None
+    if not inner:
+        return None
+    # What an editor has in a terminal of its own is not what the window is, nor what a program runs out of sight.
+    editor = any(c in EDITORS + TUIS for c in programs(argv(inner))[0])
+    line = [inner] if editor else [p for p in below(inner, kids) if terminal_of(p) == terminal_of(inner)]
+    for p in reversed(line):
+        said = told(p)
+        if said:
+            cmd, at, lost = said
+            return cmd, at or place_of(p), f"{os.path.basename(cmd[0])}: left out something that looks like a secret." if lost else None
+    for p in line:
+        called, args = programs(argv(p))
+        e = next((e for e in known if any(c in e["match"] for c in called)), None)
+        if not e:
+            continue
+        once = e.get("once", [])
+        if any(a.partition("=")[0] in once for a in args if a.startswith("-")) or args and args[0] in once:
+            return None
+        at, name = place_of(p), e["match"][0]
+        found = chat_id(e, args, [q for q in below(p, kids) if q in line], at or "/") if e.get("resume") else None
+        if found:
+            cmd, lost = clean_args([a.replace("{id}", found) for a in e["resume"]])
+            if not lost:
+                return cmd, at, None
+        if not e.get("continue"):
+            return None
+        cmd, _ = clean_args(e["continue"])
+        if e.get("files"):  # only where it is plain that it is a file: --env-file is one too
+            for i, a in enumerate(args):
+                before = args[i - 1] if i else ""
+                if not a.startswith("-") and (before in ("--file", "--read") or not before.startswith("-")) and not LOOKS_SECRET.search(a) and a.isprintable() and os.path.isfile(os.path.join(at or "/", a)):
+                    cmd += [before, a] if before == "--read" else [a]
+        return (cmd, at, f"Which chat {name} is on cannot be told: it will open the last one in {tilde(at) if at else 'its folder'}.") if cmd else None
+    return None
+
+
+def describe_window(c, table, kids, shared, before, known=()):
     """How to start a window like this one again, and what to know about that. before: the addresses
     of web apps in what was saved last."""
     args, cls = argv(c["pid"]), c["class"]
@@ -1097,9 +1355,10 @@ def describe_window(c, table, kids, shared, before):
     term = TERMINALS.get(name) or TERMINALS.get(table.get(c["pid"], (0, "", 0))[1]) or TERMINALS.get(cls.lower())
     if term:
         at = cwd(c["pid"], table, kids, shared)
-        cmd = None if shared else running(c["pid"], table, kids)
+        talk = None if shared else chat(c["pid"], table, kids, known)
+        cmd, at, note = (talk[0], talk[1] or at, talk[2]) if talk else (None if shared else running(c["pid"], table, kids), at, None)
         return {"kind": "terminal", "app": term, "cwd": tilde(at) if at else "~", **({"cmd": cmd} if cmd else {}), **base}, \
-            None if at else f"Which folder {cls} \"{short(c['title'], 30)}\" is in cannot be told: it will open at home."
+            note if at else f"Which folder {cls} \"{short(c['title'], 30)}\" is in cannot be told: it will open at home."
     low = program.lower()
     family = next((names for part, names in CHROMIUMS.items() if part in low), None) if "electron" not in low else None
     if family:
@@ -1181,10 +1440,11 @@ def capture(desk, ws, before=()):
     pids = [c["pid"] for c in desk.windows.values()]
     here = {a: c for a, c in desk.windows.items() if c["workspace"]["id"] == ws}
     monitor = next((m for m in desk.monitors if m["name"] == desk.exist.get(ws)), desk.monitors[0])
-    area, notes, specs, behind = area_of(monitor), [], {}, set()
+    known, notes = adapters()
+    area, specs, behind = area_of(monitor), {}, set()
     for a, c in here.items():
-        specs[a], note = describe_window(c, table, kids, pids.count(c["pid"]) > 1, before)
-        if note:
+        specs[a], note = describe_window(c, table, kids, pids.count(c["pid"]) > 1, before, known)
+        if note and note not in notes:
             notes.append(note)
     for a, c in here.items():
         group = [t for t in c.get("grouped", []) if t in here]

@@ -65,9 +65,35 @@ liftoff saved                          # what you have; `liftoff saved rm tradin
 Each is a small file in `~/.config/omarchy/liftoff/workspaces/` that you, or your agent, can edit or write from nothing: `liftoff help save` has the format. A few things to know:
 
 - A browser window is saved without its address, which cannot be seen from outside. Fill in `"url"` once and it opens right there. Web apps have theirs already.
-- Terminals open in their folder. An editor comes back with its files, and so do the likes of lazygit; other commands are not run again.
+- Terminals open in their folder. An editor comes back with its files, and so do the likes of lazygit and chats with coding agents (below); other commands are not run again.
 - What was in a window, such as unsaved text or a shell's history, is not saved. Nor is anything that looks like a password or a token.
 - Putting windows in their places needs the Hyprland plugin and the dwindle layout.
+
+### Chats in terminals
+
+A terminal with `claude`, `codex`, `omp`, `pi`, `opencode`, `gemini` or `aider` in it opens on its chat again. Which chat that is, is known if it was started with its id or has its session file open. Otherwise the last one in that folder opens, and `liftoff save` tells you so. Two of the same in one folder then open the same chat.
+
+For any other program, put a file in `~/.config/omarchy/liftoff/tuis.d/`, such as `my-tui.json`. It goes before what is built in, so you can change that too:
+
+```json
+{
+  "match": "my-tui",
+  "id_flags": ["--resume", "-r"],
+  "fd_regex": "/sessions/([A-Za-z0-9_-]+)\\.jsonl$",
+  "resume": ["my-tui", "--resume", "{id}"],
+  "continue": ["my-tui", "--continue"]
+}
+```
+
+**If you make one of these programs**, it can say itself where it is, and is then right after a change of chat as well. While it runs, keep the command that comes back to this chat in `$XDG_RUNTIME_DIR/liftoff/resume/<pid>`. In a shell:
+
+```bash
+d="$XDG_RUNTIME_DIR/liftoff/resume"; mkdir -p "$d"
+echo '{"cmd": ["my-tui", "--resume", "42"], "cwd": "/home/me/project"}' > "$d/.$$" && mv "$d/.$$" "$d/$$"
+trap 'rm -f "$d/$$"' EXIT
+```
+
+Write it again when the chat changes. `cwd` can be left out. Liftoff only reads the file, takes out what looks like a secret, and runs the command when you open the workspace.
 
 ## From the command line
 

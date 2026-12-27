@@ -14,6 +14,7 @@ For a single thing, just do it: `liftoff name 2 "Trading"`, `liftoff move <windo
 - `liftoff open trading` starts all its apps in their places on a free workspace, or goes there if it is open. Do this rather than starting apps one by one. `liftoff saved` lists what there is.
 - `liftoff save` keeps the workspace in front under its name, `liftoff save 3 --as "Trading"` another. Tell the user what its notes say.
 - To make one from nothing, or change one, write `~/.config/omarchy/liftoff/workspaces/<slug>.json`: `liftoff help save` has the format. Check it with `liftoff open <slug> --dry-run`.
+- Terminals with a coding agent in them (`claude`, `codex`, `omp`, `pi`, `opencode`, `gemini`, `aider`) open on their chat again, or on the last one in the folder where `save` says it cannot tell. For another program, add `~/.config/omarchy/liftoff/tuis.d/<name>.json`: `liftoff help save` has the format.
 - Browser windows are saved with `"url": null`. Ask which site it should be, and fill it in.
 
 ## Tidying up
