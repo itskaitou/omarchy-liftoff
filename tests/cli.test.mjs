@@ -222,9 +222,44 @@ test("undo: what a layout made a tile floats again, where it did", () => {
   assert.match(d.ok(["undo", "-n"]), /Song" floats again/); d.ok(["undo"]); const w = d.now().windows[3]; assert.deepEqual([w.floating, w.at, w.size], [true, [300, 200], [620, 380]]); assert.match(d.now().log.at(-1), /window\.pin/)
   d.ok(["apply"], JSON.stringify({ layouts: { 5: `${C} | ${D}` } })); assert.equal(d.json(["undo"]).changed, false, "it floats already")
 })
-test("something in the scratchpad: it has no number since Hyprland 0.57, and is left alone", () => {
-  const d = laid({ 2: "Two" }); d.set(q => q.windows.push({ id: "0xaaaa08", special: true, cls: "foot", title: "Pad" })); const s = d.json(["state"]); assert.equal(s.windows.length, 6); assert.ok(s.workspaces.every(w => w.id > 0))
-  assert.equal(d.json(["apply"], JSON.stringify({ moves: [{ window: B, workspace: 5 }], layouts: { 5: "rest" } })).layouts[0].arranged, true); d.ok(["undo"]); d.ok(["compact"]); assert.match(d.run(["move", "Pad", "1"]).err, /No window/)
+// B on the scratchpad, and something on the Quake console, which is nobody's business.
+const PAD = "0xaaaa08", tucked = (names = {}, up) => { const d = laid(names); d.set(q => { q.windows.push({ id: PAD, special: true, cls: "music", title: "Pad" }, { id: "0xaaaa09", special: "qconsole", cls: "foot", title: "Quake" }); if (up) q.monitors[0].special = "scratchpad" }); return d }
+const pads = d => d.now().windows.filter(w => w.special === true).map(w => w.id)
+test("scratchpad: in state apart from the workspaces, and the Quake console is not", () => {
+  const d = tucked({ 2: "Two" }), s = d.json(["state"]), p = s.windows.at(-1)
+  assert.equal(s.windows.length, 7); assert.deepEqual([p.address, p.workspace, p.monitor], [PAD, "scratchpad", "eDP-1"]); assert.ok(s.workspaces.every(w => w.id > 0)); assert.deepEqual(s.scratchpad, { windows: 1, monitor: "eDP-1", open: false })
+  assert.match(d.ok(["state"]), /\nScratchpad\n +0xaaaa08/); assert.ok(!d.ok(["state"]).includes("Quake")); assert.match(d.run(["move", "Quake", "1"]).err, /No window/)
+  assert.deepEqual(desk().json(["state"]).scratchpad, { windows: 0, monitor: null, open: false }); assert.equal(tucked({}, true).json(["state"]).scratchpad.open, true)
+  assert.equal(d.json(["apply"], JSON.stringify({ moves: [{ window: B, workspace: 5 }], layouts: { 5: "rest" } })).layouts[0].arranged, true); d.ok(["undo"]); assert.deepEqual(d.json(["compact"]).swaps.map(x => [x.from, x.to]), [[5, 3], [7, 4]]); assert.deepEqual(pads(d), [PAD])
+})
+test("scratchpad: windows go there and from there, by move and by plan, and undo knows", () => {
+  const d = tucked({ 2: "Two" })
+  let r = d.json(["move", B, "scratchpad"]); assert.deepEqual([r.moves[0].from, r.moves[0].to], [2, "scratchpad"]); assert.deepEqual(pads(d), [B, PAD]); assert.deepEqual(d.names(), {}, "what was left empty has no name")
+  assert.equal(d.json(["move", B, "Scratchpad"]).changed, false); assert.match(d.ok(["move", B, "9", "--dry-run"]), /scratchpad -> 9/)
+  r = d.json(["move", PAD, "9"]); assert.deepEqual([r.moves[0].from, r.moves[0].to], ["scratchpad", 9]); assert.equal(d.where()[PAD], 9); assert.equal(d.now().homes[9], "eDP-1")
+  d.ok(["move", PAD, "special:scratchpad"]); d.ok(["move", B, "2"]); d.ok(["name", "2", "Two"])
+  r = d.json(["apply"], JSON.stringify({ swaps: [[1, 5]], moves: [{ window: PAD, workspace: 2 }, { window: C, workspace: "scratchpad" }, { window: E, workspace: "scratchpad" }], names: { 5: "Shell" } }))
+  assert.deepEqual(r.moves.map(m => [m.from, m.to]), [["scratchpad", 2], [1, "scratchpad"], [7, "scratchpad"]]); assert.deepEqual(pads(d), [C, E]); assert.equal(d.where()[A], 5); assert.deepEqual(d.names(), { 2: "Two", 5: "Shell" })
+  assert.equal(JSON.parse(readFileSync(d.at("state/omarchy/liftoff-undo.json"), "utf8")).windows[PAD], "scratchpad")
+  r = d.json(["undo"]); assert.deepEqual(pads(d), [PAD]); assert.deepEqual([d.where()[A], d.where()[C], d.where()[E], d.where()[B]], [1, 5, 7, 2]); assert.deepEqual(d.names(), { 2: "Two" })
+})
+test("scratchpad: what it is not good for is said, and nothing changes", () => {
+  const d = tucked({ 2: "Two" }), at = JSON.stringify(d.where())
+  for (const a of [["swap", "1", "scratchpad"], ["name", "scratchpad", "X"], ["open", "x", "--ws", "scratchpad"]]) { const r = d.run(a); assert.notEqual(r.code, 0, a.join(" ")); if (a[0] !== "open") assert.match(r.err, /scratchpad is no workspace with a number/) }
+  assert.match(d.run(["move", B, "scratchpad", "--beside", PAD]).err, /--beside is for workspaces/); assert.match(d.run(["move", B, "1", "--beside", PAD]).err, /is on the scratchpad, not 1/)
+  for (const [p, why] of [[{ swaps: [[1, "scratchpad"]] }, /no number to swap/], [{ names: { scratchpad: "X" } }, /has no name/], [{ layouts: { scratchpad: "rest" } }, /has no layout/], [{ moves: [{ window: B, workspace: "scratchpad", beside: PAD }] }, /nothing is beside/], [{ moves: [{ window: B, workspace: "elsewhere" }] }, /should be a workspace number/]]) {
+    const r = d.run(["apply"], JSON.stringify(p)); assert.equal(r.code, 2); assert.match(r.err, why)
+  }
+  assert.equal(JSON.stringify(d.where()), at); assert.deepEqual(d.names(), { 2: "Two" })
+  const own = tucked({ 2: "Scratchpad" }); own.ok(["move", A, "scratchpad"]); assert.equal(own.where()[A], 2, "a workspace called that goes first"); own.ok(["move", A, "special:scratchpad"]); assert.deepEqual(pads(own), [A, PAD])
+})
+test("scratchpad: focus brings it up, and never puts it away", () => {
+  const d = tucked(), up = () => d.now().monitors[0].special || ""
+  let r = d.json(["focus", "scratchpad"]); assert.deepEqual([r.window, r.workspace, up()], [PAD, "scratchpad", "scratchpad"])
+  d.ok(["focus", "scratchpad"]); d.ok(["focus", PAD]); d.ok(["focus", "scratchpad", "pad"]); assert.equal(up(), "scratchpad"); assert.ok(d.now().log.every(l => l.includes('"special:scratchpad") ~= true')), "asked for only if it is not up")
+  assert.match(d.run(["focus", "scratchpad", "slack"]).err, /not on the scratchpad/)
+  d.ok(["focus", "slack"]); assert.equal(up(), "", "it would hide what you go to"); d.ok(["focus", "Pad"]); assert.equal(up(), "scratchpad"); d.ok(["focus", "2"]); assert.equal(up(), "")
+  assert.match(desk().run(["focus", "scratchpad"]).err, /nothing on the scratchpad/)
 })
 test("undo: windows that closed or came since are no trouble, nor is another session", () => {
   const d = desk({ 2: "Old" }); d.ok(["apply"], JSON.stringify({ moves: [{ window: B, workspace: 1 }, { window: E, workspace: 1 }] }))

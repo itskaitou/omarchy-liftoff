@@ -41,6 +41,7 @@ CHATS = os.path.join(CONFIG, "liftoff", "tuis.d")
 LONGEST = 40
 OMA_USE = "https://github.com/itskaitou/oma-use"
 SIDES = {"left": "l", "right": "r", "top": "u", "bottom": "d", "l": "l", "r": "r", "u": "u", "d": "d", "up": "u", "down": "d"}
+PAD, SPECIAL = 0, "special:scratchpad"  # the scratchpad among the numbers of workspaces, and what Hyprland calls it
 SAID = {"l": "left", "r": "right", "u": "top", "d": "bottom"}
 
 
@@ -62,7 +63,7 @@ HELP = """liftoff: see, name and arrange your workspaces
 
 Observe
   liftoff state [--json]                  every monitor, workspace and window
-  liftoff focus <ws|name|window>          go there: liftoff focus Trading
+  liftoff focus <ws|name|window>          go there: Trading, or scratchpad
   liftoff toggle                          open or close the overview
 
 Name
@@ -72,7 +73,7 @@ Name
   liftoff name --batch 1=Trading 2=Comms  several at once
 
 Arrange
-  liftoff move <window> <ws>              move a window; you stay where you are
+  liftoff move <window> <ws>              move a window, or put it on the scratchpad
   liftoff move <window> <ws> --beside <window> --side left
   liftoff swap 2 5                        two workspaces trade numbers, names too
   liftoff compact [--dry-run]             close the gaps: 1, 4, 7 become 1, 2, 3
@@ -96,8 +97,8 @@ Tidy & Undo
 The overview shows what is moved, named or taken back, and you land in the window
 you were in. With --background nothing of that is seen.
 
-<ws> is a number or a name, <window> an address from `liftoff state`, or part of a
-title or app that only one window has. --json works with everything.
+<ws> is a number or a name, or scratchpad for a window. <window> is an address from
+`liftoff state`, or part of a title or app only one has. All take --json.
 More, with examples: liftoff help <command>"""
 
 SCHEMA = {
@@ -118,7 +119,7 @@ SCHEMA = {
                 "required": ["window", "workspace"],
                 "properties": {
                     "window": {"type": "string", "description": "address from `liftoff state --json`"},
-                    "workspace": {"type": "integer", "minimum": 1},
+                    "workspace": {"description": "a number, or \"scratchpad\", from which windows are moved like from any other", "oneOf": [{"type": "integer", "minimum": 1}, {"const": "scratchpad"}]},
                     "beside": {"type": "string", "description": "address of a tile on that workspace to share the space of"},
                     "side": {"enum": ["left", "right", "top", "bottom"], "description": "of that tile; right if left out"},
                 },
@@ -152,7 +153,7 @@ TOPICS = {
     "help": "liftoff help [command]\n\nThe overview of commands, or all about one of them.",
     "state": """liftoff state [--json]
 
-Every monitor, workspace and window. Windows in the scratchpad are left out.
+Every monitor, workspace and window, and what is on the scratchpad.
 
   liftoff state
   liftoff state --json | jq '.workspaces[] | {id, name, windows}'
@@ -160,9 +161,11 @@ Every monitor, workspace and window. Windows in the scratchpad are left out.
 JSON:
   monitors[]    name, focused, active_workspace, width, height, scale
   workspaces[]  id, monitor, slot (1 to 10 on its monitor), name or null, active, windows (how many)
-  windows[]     address, class, title, workspace, monitor, x, y, width, height, floating, fullscreen,
+  windows[]     address, class, title, workspace (or "scratchpad"), monitor, x, y, width, height, floating, fullscreen,
                 focused, pid, cwd (where a terminal is, when that can be told, or null),
                 group (addresses of the tabs it shares a place with; they move together)
+  scratchpad    windows (how many), monitor (where it is, or was last), open (it is in front there).
+                It is not among the workspaces: it has no number
   tiles_beside  whether --beside can work: the Hyprland plugin is loaded""",
     "name": """liftoff name <ws> "<name>"
 liftoff name <ws> --clear
@@ -187,7 +190,11 @@ you, the keyboard and the pointer stay where you are. With --beside it takes tha
 other tile (right, unless you say): that needs Liftoff's Hyprland plugin and the dwindle
 layout, and otherwise the window goes where Hyprland puts it.
 
+The scratchpad takes windows too: they wait there, over any workspace, until you press
+Super + S. From there a window is moved to a workspace like any other.
+
   liftoff move 0x55d0c0ffee10 3
+  liftoff move spotify scratchpad
   liftoff move active 3                 the window with the keyboard
   liftoff move spotify Music
   liftoff move 0x55d0c0ffee10 3 --beside 0x55d0c0ffee20 --side left""",
@@ -200,8 +207,11 @@ The overview comes up to show it, unless you say --background (-b) or --instant.
   liftoff swap 2 5
   liftoff swap Trading 1""",
     "focus": """liftoff focus <ws|name|window>
+liftoff focus scratchpad [<window>]
 
 Goes to a workspace by number or name, whole or in part, or to a window. The pointer stays.
+The scratchpad comes up over where you are, on the window last used there or the one you say.
+If it is up already it stays: this never puts it away.
 
   liftoff focus 3
   liftoff focus trad
@@ -225,6 +235,9 @@ how they are now, and down into the window you were in, wherever that went. Esc,
 on something else, and you go there instead; the plan is carried out all the same.
 
   --background  nothing of it is seen, and you stay where you are. Also -b, or --instant
+
+"workspace": "scratchpad" in a move puts the window there. The scratchpad has no number, so
+it is not swapped, named or laid out.
 
 Layouts say how the tiles of a workspace are laid out. They need oma-use:
 """ + OMA_USE + """
@@ -387,8 +400,12 @@ Sessions are in """ + SESSIONS.replace(HOME, "~") + """/<slug>.json:
   layout, floating  as in `liftoff help save`
   slot              1 to 10 on its monitor; without that monitor it goes to the one in use
 
+What is on the scratchpad is in "scratchpad": {"layout": ..., "floating": []}, if there is
+anything. It goes back there. What is on it already is not opened a second time.
+
 JSON of open and restore: action (opened or focused), workspace, in_front, stayed_open[],
-workspaces[] with workspace, action (opened, none, failed or skipped), windows[]
+workspaces[] with workspace, action (opened, none, failed or skipped), windows[], and
+scratchpad with action and windows[] if the session has one
 JSON of sessions: last_session or null, sessions[] with name, slug, workspaces, windows, age, and
 spaces[] with id, slot, name, layout and floating, as `liftoff saved` has them""",
     "tidy": """liftoff tidy context [--template NAME] [--json]   the desktop, your rules and the plan format
@@ -489,12 +506,31 @@ def still(body):
             "if not fine then error(why) end end")
 
 
+def in_lua(ws):
+    return SPECIAL if ws == PAD else str(ws)
+
+
+def label(ws):
+    """As it is written: a number, or the word."""
+    return "scratchpad" if ws == PAD else ws
+
+
+def is_pad(spec):
+    return isinstance(spec, str) and clean(spec).lower() in ("scratchpad", "scratch pad", SPECIAL)
+
+
+def pad_lua(up):
+    """Puts the scratchpad in front on the monitor in use, or away, if it is not so already."""
+    return (f'do local m = hl.get_active_monitor() local s = m and hl.get_active_special_workspace(m) '
+            f'if (s ~= nil and s.name == "{SPECIAL}") ~= {"true" if up else "false"} then hl.dispatch(hl.dsp.workspace.toggle_special("scratchpad")) end end ')
+
+
 def renumber_lua(a, b):
     return f'hl.dispatch(hl.dsp.workspace.change_id({{ workspace = "{a}", id = {b} }})) '
 
 
 def move_lua(window, ws, beside=None, side=None):
-    s = f'hl.dispatch(hl.dsp.window.move({{ workspace = "{ws}", follow = false, window = "address:{window}" }})) '
+    s = f'hl.dispatch(hl.dsp.window.move({{ workspace = "{in_lua(ws)}", follow = false, window = "address:{window}" }})) '
     return s + (place_lua(window, beside, side) if beside else "")
 
 
@@ -526,9 +562,16 @@ class Desk:
             if n > 0:
                 self.exist.setdefault(n, m)
         self.current = next((m["activeWorkspace"]["id"] for m in self.monitors if m["focused"]), 0)
+        self.pad_on = [m["name"] for m in self.monitors if (m.get("specialWorkspace") or {}).get("name") == SPECIAL]  # where the scratchpad is in front
+        self.in_pad = any(m["focused"] and m["name"] in self.pad_on for m in self.monitors)
 
     def look(self):
-        self.windows = {c["address"]: c for c in ask("clients") if c.get("mapped", True) and c["workspace"]["id"] > 0}
+        self.windows = {}
+        for c in ask("clients"):
+            # Of what has no number the scratchpad counts, and not the likes of the Quake console.
+            pad = c["workspace"].get("name") == SPECIAL
+            if c.get("mapped", True) and (pad or c["workspace"]["id"] > 0):
+                self.windows[c["address"]] = {**c, "workspace": {**c["workspace"], "id": PAD}} if pad else c
         # Of a group only one tab is to be seen: the one that is, or else the last one used. Hyprland 0.57 no
         # longer calls the others hidden.
         for a, c in self.windows.items():
@@ -538,6 +581,13 @@ class Desk:
                 for t in tabs:
                     t["hidden"] = t is not front
         return {a: c["workspace"]["id"] for a, c in self.windows.items()}
+
+    def monitor_of(self, address):
+        c = self.windows.get(address)
+        return next((m["name"] for m in self.monitors if c and m["id"] == c.get("monitor")), None)
+
+    def on_pad(self):
+        return [a for a, c in self.windows.items() if c["workspace"]["id"] == PAD]
 
     def owner(self, n):
         """The monitor a number belongs to: Omarchy gives each its own ten."""
@@ -580,9 +630,18 @@ def workspace(spec, names, need=True):
         return found[0]
     if len(found) > 1:
         raise Oops(f"\"{s}\" fits more than one workspace: " + ", ".join(f"{n} {names[n]}" for n in sorted(found)))
+    if is_pad(s):
+        raise Oops("The scratchpad is no workspace with a number: windows can go there, and no more. liftoff move <window> scratchpad", 2)
     if not need:
         return None
     raise Oops(f"No workspace is called \"{s}\"." + (" There are: " + ", ".join(f"{n} {name}" for n, name in sorted(names.items())) if names else " None has a name yet."))
+
+
+def place(spec, names):
+    """Where a window can go: a workspace, or the scratchpad, unless one is called just that."""
+    if is_pad(spec) and clean(spec).lower() not in [n.lower() for n in names.values()]:
+        return PAD
+    return workspace(spec, names)
 
 
 # ---- names and files
@@ -751,6 +810,8 @@ class Change:
         self.desk, self.old = desk, names
         self.swaps, self.moves, self.layouts, self.lua, self.ops = [], [], [], [], {}
         here = [a for a, c in desk.windows.items() if c["workspace"]["id"] == desk.current]
+        if desk.in_pad:  # over it, and in front
+            here = desk.on_pad() or here
         self.bare = not here
         # On an empty workspace the last one used is somewhere else, and nobody is in it.
         # The one last used here. That need not be the last one used of all: a window elsewhere that closes, or that
@@ -796,15 +857,15 @@ class Change:
                 if beside == w:
                     raise Oops(f"A window cannot go beside itself: {w}", 2)
                 if at[beside] != n:
-                    raise Oops(f"{beside} is on workspace {at[beside]}, not {n}, so nothing can go beside it there.")
+                    raise Oops(f"{beside} is on {'the scratchpad' if at[beside] == PAD else f'workspace {at[beside]}'}, not {n}, so nothing can go beside it there.")
             if at[w] == n and not beside:
                 continue
             self.moves.append({"window": w, "title": desk.windows[w]["title"], "class": desk.windows[w]["class"], "from": at[w], "to": n, "beside": beside, "side": SAID[side] if beside else None})
             self.lua.append(move_lua(w, n, beside, side))
-            if n not in exist: # it comes to be where the window was, which may not be the monitor it belongs to
-                here = exist.get(at[w])
+            if n != PAD and n not in exist:  # it comes to be where the window was, which may not be the monitor it belongs to
+                here = desk.monitor_of(w) if at[w] == PAD else exist.get(at[w])
                 exist[n] = desk.owner(n) or here
-                if exist[n] != here:
+                if exist[n] != here or at[w] == PAD:
                     self.lua.append(f'hl.dispatch(hl.dsp.workspace.move({{ workspace = "{n}", monitor = "{exist[n]}" }})) ')
             for tab in {w, *desk.windows[w].get("grouped", [])}:  # a group stays together
                 at[tab] = n
@@ -924,19 +985,19 @@ class Change:
         return bool(self.lua or self.layouts or self.renames)
 
     def result(self, **more):
-        return {"ok": True, "changed": bool(self), "swaps": self.swaps, "moves": self.moves, "layouts": self.layouts, **({"floats": self.floats} if self.floats else {}), "names": self.renames, **more}
+        return {"ok": True, "changed": bool(self), "swaps": self.swaps, "moves": [{**m, "from": label(m["from"]), "to": label(m["to"])} for m in self.moves], "layouts": self.layouts, **({"floats": self.floats} if self.floats else {}), "names": self.renames, **more}
 
     def lines(self):
         out = []
-        label = lambda n, name: f"{n} {name}" if name else str(n)
+        called_ = lambda n, name: f"{n} {name}" if name else str(n)
         for s in self.swaps:
-            out.append(f"  workspace {label(s['from'], s['name'])} " + (f"trades places with {label(s['to'], s['other_name'])}" if s["traded"] else f"becomes {s['to']}"))
+            out.append(f"  workspace {called_(s['from'], s['name'])} " + (f"trades places with {called_(s['to'], s['other_name'])}" if s["traded"] else f"becomes {s['to']}"))
         for m in self.moves:
             beside = f", {m['side']} of {m['beside']}" if m["beside"] else ""
             missed = " (not beside it: needs the Hyprland plugin and tiles)" if m.get("placed") is False else ""
-            out.append(f"  {m['class'] or '?'} \"{short(m['title'])}\"  {m['from']} -> {m['to']}{beside}{missed}")
+            out.append(f"  {m['class'] or '?'} \"{short(m['title'])}\"  {label(m['from'])} -> {label(m['to'])}{beside}{missed}")
         for l in self.layouts:
-            out.append(f"  workspace {label(l['workspace'], self.names.get(l['workspace']))} is laid out: {l['layout']}" + (f" (it was not: {l['error']})" if l.get("error") else ""))
+            out.append(f"  workspace {called_(l['workspace'], self.names.get(l['workspace']))} is laid out: {l['layout']}" + (f" (it was not: {l['error']})" if l.get("error") else ""))
         for r in self.renames:
             out.append(f"  workspace {r['workspace']} " + (f"is called {r['to']}" if r["to"] else "loses its name") + (f" (was {r['from']})" if r["from"] else ""))
         return out + [f"  {self.desk.windows[a]['class'] or '?'} \"{short(self.desk.windows[a]['title'])}\" floats again" for a in self.floats if a in self.desk.windows]
@@ -945,7 +1006,7 @@ class Change:
         """keep: what to call it in the undo file, or None to leave that alone."""
         if keep:
             write(UNDO, {"version": 1, "session": self.desk.session, "what": keep, "time": int(time.time()),
-                         "windows": {a: c["workspace"]["id"] for a, c in self.desk.windows.items()},
+                         "windows": {a: label(c["workspace"]["id"]) for a, c in self.desk.windows.items()},
                          "names": {str(n): v for n, v in self.old.items()}, "swaps": [[s["from"], s["to"]] for s in self.swaps], "layouts": [l["workspace"] for l in self.layouts],
                          "floats": {a: [*c["at"], *c["size"], c.get("pinned", False)] for l in self.layouts for a in l["windows"] for c in [self.desk.windows[a]] if c.get("floating")}})
         if self.lua:
@@ -981,17 +1042,20 @@ class Change:
         """The workspaces it is about, by their numbers afterwards: those that get a window, another number or another
         name. One that is only left by windows is not among them, nor one that is no more."""
         there = {*self.at.values(), *(self.went.get(n, n) for n in self.desk.active.values())}
-        return sorted(({n for was, n in self.went.items() if n != was} | {m["to"] for m in self.moves} | {l["workspace"] for l in self.layouts} | {r["workspace"] for r in self.renames}) & there)
+        return sorted(({n for was, n in self.went.items() if n != was} | {m["to"] for m in self.moves} | {l["workspace"] for l in self.layouts} | {r["workspace"] for r in self.renames}) & there - {PAD})
 
     def seen_from(self, monitor):
         """Whether any of it shows on this monitor."""
-        return any(self.desk.exist.get(m["from"]) == monitor for m in self.moves) or any(self.exist.get(n) == monitor for n in self.touched())
+        return any(m["to"] == PAD or self.desk.exist.get(m["from"]) == monitor for m in self.moves) or any(self.exist.get(n) == monitor for n in self.touched())
 
     def landing(self):
         """(workspace, window) to come down on: the window the user was in, wherever it is by now. Without one, the
         workspace they were on, or the first of those it was about if that has just lost all it had."""
         now, was = self.desk.windows, self.desk.current
-        if self.front in now:
+        # On the scratchpad you are in it only if it is in front: a window put away is gone from under you.
+        if self.front in now and (now[self.front]["workspace"]["id"] != PAD or self.desk.in_pad):
+            if now[self.front]["workspace"]["id"] == PAD:
+                return self.went.get(was, was), self.front
             return now[self.front]["workspace"]["id"], self.front
         ws = self.went.get(was, was)
         full = {c["workspace"]["id"] for c in now.values()}
@@ -1034,7 +1098,7 @@ def carry_out(change, o, keep=None, what="Done."):
         try:
             change.do(keep, guide is not None)
             if guide:
-                about = {*change.touched(), *(change.went.get(m["from"], m["from"]) for m in change.moves)}
+                about = {*change.touched(), *(m["to"] for m in change.moves), *(change.went.get(m["from"], m["from"]) for m in change.moves)}
                 wake([a for a, c in change.desk.windows.items() if c["workspace"]["id"] in about])
                 there = change.landing()
         finally:
@@ -1138,26 +1202,29 @@ def state(desk, names):
         "monitors": [{"name": m["name"], "focused": m["focused"], "active_workspace": m["activeWorkspace"]["id"], "width": m["width"], "height": m["height"], "scale": m["scale"]} for m in desk.monitors],
         "workspaces": [{"id": n, "monitor": desk.exist[n], "slot": (n - 1) % 10 + 1, "name": names.get(n), "active": n in desk.active.values(), "windows": count.get(n, 0)} for n in sorted(desk.exist)],
         "windows": [{
-            "address": a, "class": c["class"], "title": c["title"], "workspace": c["workspace"]["id"], "monitor": where.get(c["monitor"]),
+            "address": a, "class": c["class"], "title": c["title"], "workspace": label(c["workspace"]["id"]), "monitor": where.get(c["monitor"]),
             "x": c["at"][0], "y": c["at"][1], "width": c["size"][0], "height": c["size"][1], "floating": c["floating"], "fullscreen": bool(c["fullscreen"]),
             "focused": c.get("focusHistoryID") == 0, "pid": c["pid"], "cwd": cwd(c["pid"], table, kids, pids.count(c["pid"]) > 1), "group": c.get("grouped", []),
-        } for a, c in sorted(desk.windows.items(), key=lambda w: (w[1]["workspace"]["id"], w[1]["at"]))],
+        } for a, c in sorted(desk.windows.items(), key=lambda w: (w[1]["workspace"]["id"] == PAD, w[1]["workspace"]["id"], w[1]["at"]))],
+        "scratchpad": {"windows": count.get(PAD, 0), "monitor": next(iter(desk.pad_on or [desk.monitor_of(a) for a in desk.on_pad()]), None), "open": bool(desk.pad_on)},
         "tiles_beside": "Plugin liftoff " in hypr("plugin", "list"),
     }
 
 
 def state_text(s):
     out = []
+    def line(c):
+        where = "  " + c["cwd"].replace(HOME, "~", 1) if c["cwd"] and c["cwd"] != HOME else ""
+        return f"      {c['address']}  {c['class'] or '?'}  {short(c['title'])}{where}" + ("  floating" if c["floating"] else "")
     for m in s["monitors"]:
         out.append(m["name"] + (" (in use)" if m["focused"] else ""))
         for w in s["workspaces"]:
             if w["monitor"] != m["name"]:
                 continue
             out.append(f"  {w['id']}" + (f" · {w['name']}" if w["name"] else "") + (" *" if w["active"] else "") + ("" if w["windows"] else "  (empty)"))
-            for c in s["windows"]:
-                if c["workspace"] == w["id"]:
-                    place = "  " + c["cwd"].replace(HOME, "~", 1) if c["cwd"] and c["cwd"] != HOME else ""
-                    out.append(f"      {c['address']}  {c['class'] or '?'}  {short(c['title'])}{place}" + ("  floating" if c["floating"] else ""))
+            out += [line(c) for c in s["windows"] if c["workspace"] == w["id"]]
+    if s["scratchpad"]["windows"]:
+        out += ["Scratchpad" + (" *" if s["scratchpad"]["open"] else ""), *(line(c) for c in s["windows"] if c["workspace"] == "scratchpad")]
     return "\n".join(out)
 
 
@@ -1205,8 +1272,10 @@ def do_move(args, o):
     with alone():
         desk = Desk()
         names = read_names(desk)
-        move = {"window": desk.window(args[0]), "workspace": workspace(args[1], names)}
+        move = {"window": desk.window(args[0]), "workspace": place(args[1], names)}
         if o["beside"]:
+            if move["workspace"] == PAD:
+                raise Oops("--beside is for workspaces. On the scratchpad Hyprland places windows.", 2)
             move.update(beside=desk.window(o["beside"]), side=side(o["side"]))
         finish = carry_out(Change(desk, names, moves=[move]), o)
         finish()
@@ -1226,16 +1295,25 @@ def do_focus(args, o):
         raise Oops("Go where? liftoff focus 3", 2)
     desk = Desk()
     names, spec = read_names(desk), " ".join(args)
-    ws = None if spec.startswith("0x") else workspace(spec, names, need=False)
+    pad = is_pad(args[0]) and len(args) > 1 or place(spec, names) == PAD if is_pad(args[0]) or is_pad(spec) else False
+    ws = None if pad or spec.startswith("0x") else workspace(spec, names, need=False)
+    away = pad_lua(False) if desk.in_pad else ""  # or it would stay in front of that
     if ws:
-        lua, found = f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) ', {"workspace": ws, "name": names.get(ws)}
+        lua, found = away + f'hl.dispatch(hl.dsp.focus({{ workspace = "{ws}" }})) ', {"workspace": ws, "name": names.get(ws)}
     else:
         try:
-            w = desk.window(spec)
+            if pad and is_pad(spec):
+                w = min(desk.on_pad(), key=lambda a: used(desk.windows[a]), default=None)
+                if not w:
+                    raise Oops("There is nothing on the scratchpad.")
+            else:
+                w = desk.window(" ".join(args[1:]) if pad else spec)
+                if pad and w not in desk.on_pad():
+                    raise Oops(f"That one is not on the scratchpad:\n  {desk.say(w)}")
         except Oops as e:
             raise Oops(f"No workspace is called \"{spec}\", and no window either. `liftoff state` lists them.") if "No window" in str(e) else e
-        lua = "".join(f"hl.dispatch(hl.dsp.{what}) " for what in (f'window.alter_zorder({{ mode = "top", window = "address:{w}" }})', f'focus({{ window = "address:{w}" }})'))
-        found = {"window": w, "workspace": desk.windows[w]["workspace"]["id"]}
+        lua = (pad_lua(True) if w in desk.on_pad() else away) + "".join(f"hl.dispatch(hl.dsp.{what}) " for what in (f'window.alter_zorder({{ mode = "top", window = "address:{w}" }})', f'focus({{ window = "address:{w}" }})'))
+        found = {"window": w, "workspace": label(desk.windows[w]["workspace"]["id"])}
     dispatch(still(lua))
     if o["json"]:
         show({"ok": True, **found})
@@ -1244,7 +1322,7 @@ def do_focus(args, o):
 def packed(desk, monitor=None):
     """Pairs that close the gaps, on each monitor within its own ten."""
     tens = {}
-    for n in sorted({c["workspace"]["id"] for c in desk.windows.values()}):
+    for n in sorted({c["workspace"]["id"] for c in desk.windows.values()} - {PAD}):
         if monitor in (None, desk.exist.get(n)):
             tens.setdefault((desk.exist.get(n), (n - 1) // 10), []).append(n)
     pairs = []
@@ -1303,6 +1381,11 @@ def plan(desk, p):
     layouts = p.get("layouts") or {}
     if not isinstance(layouts, dict):
         bad('layouts should be an object, {"1": "0xA:2 | 0xB/0xC"}')
+    for k in (*layouts, *names):
+        if is_pad(k):
+            bad(f"the scratchpad has no {'layout' if k in layouts else 'name'}: windows can be moved there, and no more")
+    if any(is_pad(n) for s in swaps for n in s):
+        bad("the scratchpad has no number to swap: windows can be moved there, and no more")
     for k, v in layouts.items():
         if not re.fullmatch(r"[1-9][0-9]{0,3}", k):
             bad(f"\"{k}\" in layouts is not a workspace number")
@@ -1319,7 +1402,9 @@ def plan(desk, p):
             bad(f"moves[{i}] needs a window, by its address")
         if m.get("side") and not m.get("beside"):
             bad(f"moves[{i}] has a side but no beside")
-        move = {"window": desk.window(m["window"]), "workspace": number(m.get("workspace"), f"moves[{i}].workspace")}
+        move = {"window": desk.window(m["window"]), "workspace": PAD if is_pad(m.get("workspace")) else number(m.get("workspace"), f"moves[{i}].workspace")}
+        if move["workspace"] == PAD and m.get("beside"):
+            bad(f"moves[{i}] goes to the scratchpad, where nothing is beside anything")
         if m.get("beside"):
             move.update(beside=desk.window(m["beside"]), side=side(m.get("side")))
         out.append(move)
@@ -1362,6 +1447,7 @@ def do_undo(args, o):
         back = Change(desk, names, swaps=swaps)
         moves, done = [], set()
         for a, n in was["windows"].items():
+            n = PAD if is_pad(n) else n
             if a in back.at and back.at[a] != n and a not in done:
                 moves.append({"window": a, "workspace": n})
                 done.update(desk.windows[a].get("grouped", []))
@@ -1870,7 +1956,8 @@ def capture(desk, ws, before=(), table=None):
     kids = children(table)
     pids = [c["pid"] for c in desk.windows.values()]
     here = {a: c for a, c in desk.windows.items() if c["workspace"]["id"] == ws}
-    monitor = next((m for m in desk.monitors if m["name"] == desk.exist.get(ws)), desk.monitors[0])
+    on = desk.exist.get(ws) if ws != PAD else next(iter(desk.pad_on or [desk.monitor_of(a) for a in here]), None)
+    monitor = next((m for m in desk.monitors if m["name"] == on), desk.monitors[0])
     known, notes = adapters()
     area, specs, behind = area_of(monitor), {}, set()
     for a, c in here.items():
@@ -2321,7 +2408,7 @@ class Opening:
             if args:
                 # By Hyprland, so that it is no child of this command, and has none of what is set in the shell here.
                 line = f"cd {shlex.quote(at)}; exec env LIFTOFF_OPEN={self.key}.{self.base + i} {shlex.join(args)}"
-                dispatch(f'hl.dsp.exec_cmd({lua_text(line)}, {{ workspace = "{self.on} silent" }})')
+                dispatch(f'hl.dsp.exec_cmd({lua_text(line)}, {{ workspace = "{in_lua(self.on)} silent" }})')
                 self.waiting.append(i)
 
     def run(self, wait):
@@ -2487,7 +2574,7 @@ class Opening:
     def arrange(self):
         """Gives every window its place. False if the tiles could not be, which takes the plugin and the dwindle layout."""
         self.desk.look()
-        on = next((w["monitor"] for w in ask("workspaces") if w["id"] == self.on), None)
+        on = next((w["monitor"] for w in ask("workspaces") if (w["name"] == SPECIAL if self.on == PAD else w["id"] == self.on)), None)
         area = area_of(next((m for m in self.desk.monitors if m["name"] == on), self.desk.monitors[0]))
         lua = ""
         for i, w in enumerate(self.windows):
@@ -2566,7 +2653,7 @@ def together(openings, wait, seen=lambda: None):
         windows of its class go to the workspace, and do not come forward."""
         lua = ""
         for i, (c, ws) in enumerate(rules.items()):
-            for name, does in (("open", f'workspace = "{ws} silent", no_initial_focus = true'), ("calm", "focus_on_activate = false")):
+            for name, does in (("open", f'workspace = "{in_lua(ws)} silent", no_initial_focus = true'), ("calm", "focus_on_activate = false")):
                 lua += f'hl.window_rule({{ name = "liftoff-{name}-{i}", ' + (f'enabled = true, match = {{ class = {lua_text(c)} }}, {does}' if on else "enabled = false") + " }) "
         return lua
     try:
@@ -2715,7 +2802,22 @@ def do_open(args, o):
 # the last logout, which is kept without asking. Each workspace in it is as in a file of its own.
 
 def occupied(desk):
-    return sorted({c["workspace"]["id"] for c in desk.windows.values() if c["workspace"]["id"] < 9000})
+    return sorted({c["workspace"]["id"] for c in desk.windows.values() if 0 < c["workspace"]["id"] < 9000})
+
+
+def capture_pad(desk, *before):
+    """What is on the scratchpad, or None. before: sessions it was in earlier."""
+    if not desk.on_pad():
+        return None, []
+    had = next((every(s["scratchpad"]) for s in before if s and isinstance(s.get("scratchpad"), dict)), []) if before else []
+    layout, floating, notes = capture(desk, PAD, [w["url"] for w in had if w.get("kind") == "webapp" and w.get("url")])
+    pad = {"layout": layout, "floating": floating}
+    return pad, notes + fill_in(every(pad), had)
+
+
+def some(d):
+    """Whether there is anything in this session."""
+    return bool(d.get("workspaces") or d.get("scratchpad"))
 
 
 def capture_all(desk, names, before):
@@ -2750,8 +2852,10 @@ def check_session(d, stem):
         raise Oops(f"{stem}.json: {where} {what}. `liftoff help session` has the format.")
     if not isinstance(d, dict):
         bad("it", "should be an object")
-    spaces, out = d.get("workspaces"), []
-    if not isinstance(spaces, list) or not spaces:
+    spaces, out, pad = d.get("workspaces"), [], d.get("scratchpad")
+    if pad:
+        pad = check_saved(pad, stem, "scratchpad.")
+    if not isinstance(spaces, list) or not (spaces or pad):
         bad("workspaces", "should be a list, with at least one in it")
     for i, s in enumerate(spaces):
         s, name = check_saved(s, stem, f"workspaces[{i}]."), check_name(s.get("name"))
@@ -2760,7 +2864,7 @@ def check_session(d, stem):
                 bad(f"workspaces[{i}].{k}", "is a number, from 1")
         n = s.get("id") or s.get("slot") or i + 1
         out.append({**s, "name": name or None, "id": n, "slot": s.get("slot") or (n - 1) % 10 + 1, "monitor": s["monitor"] if isinstance(s.get("monitor"), str) else None})
-    return {**d, "name": check_name(d.get("name")) or stem, "slug": stem, "workspaces": out}
+    return {**d, "name": check_name(d.get("name")) or stem, "slug": stem, "workspaces": out, **({"scratchpad": {k: pad[k] for k in ("layout", "floating")}} if pad else {})}
 
 
 def load_session(stem):
@@ -2780,7 +2884,7 @@ def last_session(sig):
     d = read(LAST)
     cur = d.get("current") if isinstance(d.get("current"), dict) else {}
     fresh = cur.get("instance") != sig
-    was = cur if fresh and cur.get("workspaces") else d.get("previous")
+    was = cur if fresh and some(cur) else d.get("previous")
     try:
         was = check_session({**was, "name": "Last session"}, "liftoff-last-session") if was else None
     except (Oops, TypeError):
@@ -2792,7 +2896,7 @@ def turn_over(d, sig):
     """At a new login what was there becomes the previous one, unless that was nothing."""
     cur = d.get("current") if isinstance(d.get("current"), dict) else {}
     if cur.get("instance") != sig:
-        d = {**d, "previous": cur if cur.get("workspaces") else d.get("previous"), "current": None}
+        d = {**d, "previous": cur if some(cur) else d.get("previous"), "current": None}
     return {"version": 1, "current": d.get("current"), "previous": d.get("previous"), "restored_instance": d.get("restored_instance")}
 
 
@@ -2818,8 +2922,9 @@ def many(n, what):
 
 
 def summary(s):
-    return {"workspaces": len(s["workspaces"]), "windows": sum(len(every(w)) for w in s["workspaces"]), "names": [w["name"] for w in s["workspaces"]], "saved_at": s.get("saved_at"), "age": old(s.get("saved_at")),
-            "spaces": [{"id": w["id"], "slot": w["slot"], "name": w["name"], **picture(w)} for w in s["workspaces"]]}
+    pad = s.get("scratchpad")
+    return {"workspaces": len(s["workspaces"]), "windows": sum(len(every(w)) for w in [*s["workspaces"], *([pad] if pad else [])]), "names": [w["name"] for w in s["workspaces"]], "saved_at": s.get("saved_at"), "age": old(s.get("saved_at")),
+            "spaces": [{"id": w["id"], "slot": w["slot"], "name": w["name"], **picture(w)} for w in s["workspaces"]], **({"scratchpad": picture(pad)} if pad else {})}
 
 
 def session_list():
@@ -2850,16 +2955,18 @@ def session_save(args, o):
         if was and clean(was.get("name") or name).lower() != name.lower() and not o["force"]:
             raise Oops(f"\"{name}\" would take the place of \"{clean(was['name'])}\", both are {stem}.json. Use another name, or --force.")
         spaces, notes = capture_all(desk, read_names(desk), saved_before(was, read(LAST).get("current")))
-        if not spaces:
+        pad, said = capture_pad(desk, was, read(LAST).get("current"))
+        notes += [s for s in said if s not in notes]
+        if not spaces and not pad:
             raise Oops("There are no windows to save.")
-        data = {"name": name, "slug": stem, "version": 1, "saved_at": now_text(), "active_workspace": desk.current, "workspaces": spaces}
+        data = {"name": name, "slug": stem, "version": 1, "saved_at": now_text(), "active_workspace": desk.current, "workspaces": spaces, **({"scratchpad": pad} if pad else {})}
         if not o["dry-run"]:
             write(path, data)
     if o["json"]:
         show({"ok": True, "action": "updated" if was else "created", "dry_run": o["dry-run"], "path": path, "notes": notes, "session": data})
         return
     print(f"{'Would save' if o['dry-run'] else 'Saved again,' if was else 'Saved'} {name}: {many(len(spaces), 'workspace')}, in {tilde(path)}")
-    print("\n".join([f"  {called(s)}: " + short(", ".join(say_window(w) for w in every(s)), 90) for s in spaces] + notes + ([] if o["dry-run"] else [f"Next time: liftoff session open {stem}"])))
+    print("\n".join([f"  {called(s)}: " + short(", ".join(say_window(w) for w in every(s)), 90) for s in [*spaces, *([{**pad, "name": "Scratchpad"}] if pad else [])]] + notes + ([] if o["dry-run"] else [f"Next time: liftoff session open {stem}"])))
 
 
 def session_autosave(args, o):
@@ -2869,11 +2976,12 @@ def session_autosave(args, o):
     saved = False
     with contextlib.suppress(BlockingIOError, *([Oops] if o["quiet"] else [])), alone("open", wait=False), alone("last"):
         desk, d = Desk(), read(LAST)
-        if occupied(desk):
+        if occupied(desk) or desk.on_pad():
             turned = turn_over(d, desk.session)
             was = turned["current"] or {}
             spaces, _ = capture_all(desk, read_names(desk), saved_before(was or turned["previous"]))
-            now = {"instance": desk.session, "saved_at": now_text(), "active_workspace": desk.current, "workspaces": spaces}
+            pad, _ = capture_pad(desk, was or turned["previous"])
+            now = {"instance": desk.session, "saved_at": now_text(), "active_workspace": desk.current, "workspaces": spaces, **({"scratchpad": pad} if pad else {})}
             if {**was, "saved_at": 0} != {**now, "saved_at": 0} or (old(was.get("saved_at")) or 0) > 300:
                 write(LAST, {**turned, "current": now})
                 saved = True
@@ -2918,7 +3026,7 @@ def session_show(args, o):
         show({"path": path, "session": d})
         return
     print(d["name"], tilde(path))
-    for s in d["workspaces"]:
+    for s in [*d["workspaces"], *([{**d["scratchpad"], "name": "Scratchpad"}] if d.get("scratchpad") else [])]:
         print(f"  {called(s)}", *("    " + say_window(w) for w in every(s)), sep="\n")
 
 
@@ -2984,7 +3092,7 @@ def seats(desk, names, session_, gone=()):
     front = next((m["name"] for m in desk.monitors if m["focused"]), desk.monitors[0]["name"])
     first_of = {m: (max(n, 1) - 1) // 10 * 10 for m, n in desk.active.items()}
     windows = {a: c for a, c in desk.windows.items() if a not in gone}
-    used, table = {c["workspace"]["id"] for c in windows.values()}, None
+    used, table = {c["workspace"]["id"] for c in windows.values()} - {PAD}, None
     names = {n: v for n, v in names.items() if n in used or n not in {desk.windows[a]["workspace"]["id"] for a in gone}}
     out, taken = [], set()
     for s in session_["workspaces"]:
@@ -3007,6 +3115,27 @@ def seats(desk, names, session_, gone=()):
             if e["ws"]:
                 taken.add(e["ws"])
     return out
+
+
+def missing(desk, pad):
+    """What of a saved scratchpad is not on it now, or None if all of it is."""
+    kind = lambda w: tuple(alike([w])[0])
+    have = [kind(w) for w in every(dict(zip(("layout", "floating"), capture(desk, PAD))))] if desk.on_pad() else []
+
+    def left(w):
+        if kind(w) in have:
+            have.remove(kind(w))
+            tabs = [t for t in map(left, w.get("tabs") or []) if t]
+            return {**tabs[0], "tabs": tabs[1:]} if tabs else None
+        return {**w, "tabs": [t for t in map(left, w["tabs"]) if t]} if w.get("tabs") else w
+
+    def node(n):
+        if not n or "split" not in n:
+            return left(n) if n else None
+        a, b = node(n["a"]), node(n["b"])
+        return {**n, "a": a, "b": b} if a and b else a or b
+    out = {"layout": node(pad["layout"]), "floating": [f for f in map(left, pad["floating"]) if f]}
+    return out if every(out) else None
 
 
 def make_room(desk, asked):
@@ -3053,21 +3182,27 @@ def open_session(saved, o, wait, sig=None):
         with alone():
             desk = Desk()
             names = read_names(desk)
-        closing = sorted(set(desk.windows) - own_windows(desk)) if o["replace"] else []
+        pad = saved.get("scratchpad")
+        # What is on the scratchpad stays, unless the session has one to take its place.
+        closing = sorted(set(desk.windows) - own_windows(desk) - (set() if pad else set(desk.on_pad()))) if o["replace"] else []
         plan_ = seats(desk, names, saved, closing)
+        to_pad = pad and (pad if closing and set(desk.on_pad()) <= set(closing) else missing(desk, pad))
         if o["dry-run"]:
+            would = lambda s: [{"window": say_window(w), "run": run, "cwd": at, "note": note} for w in every(s) for run, at, note in [starting(w)]]
             if o["json"]:
                 show({"ok": True, "action": "open", "dry_run": True, "name": saved["name"], "slug": saved["slug"], "closes": [{"address": a, "class": desk.windows[a]["class"], "title": desk.windows[a]["title"]} for a in closing],
                       "workspaces": [{"name": e["space"]["name"], "workspace": e["ws"], "action": "none" if e["open"] else "open" if e["ws"] else "skip",
-                                      "windows": [{"window": say_window(w), "run": run, "cwd": at, "note": note} for w in every(e["space"]) for run, at, note in [starting(w)]]} for e in plan_]})
+                                      "windows": would(e["space"])} for e in plan_],
+                      **({"scratchpad": {"action": "open" if to_pad else "none", "windows": would(to_pad) if to_pad else []}} if pad else {})})
                 return
-            print(f"Would open {saved['name']}:" if any(not e["open"] for e in plan_) else f"All of {saved['name']} is open already.")
+            print(f"Would open {saved['name']}:" if to_pad or any(not e["open"] for e in plan_) else f"All of {saved['name']} is open already.")
             if closing:
                 print(f"  First {many(len(closing), 'window')} would be asked to close:", *("    " + desk.say(a) for a in closing), sep="\n")
-            for e in plan_:
-                print(f"  {called(e['space'])}: " + (f"open already, on {e['ws']}" if e["open"] else f"on {e['ws']}" if e["ws"] else "no room, all ten numbers there are in use"))
-                if not e["open"] and e["ws"]:
-                    for w in every(e["space"]):
+            rows = [(called(e["space"]), f"open already, on {e['ws']}" if e["open"] else f"on {e['ws']}" if e["ws"] else "no room, all ten numbers there are in use", None if e["open"] or not e["ws"] else e["space"]) for e in plan_]
+            for name, what, space in [*rows, *([("Scratchpad", "on the scratchpad" if to_pad else "all of it is there already", to_pad)] if pad else [])]:
+                print(f"  {name}: {what}")
+                if space:
+                    for w in every(space):
                         run, _, note = starting(w)
                         print(f"    {say_window(w)}", *([f"        {shlex.join(run)}"] if run else []), *([f"        {note}"] if note else []), sep="\n")
             return
@@ -3076,16 +3211,18 @@ def open_session(saved, o, wait, sig=None):
         if closing:
             desk = make_room(desk, closing)
             plan_ = seats(desk, read_names(desk), saved)
+            to_pad = pad and missing(desk, pad)
         stayed = [a for a in closing if a in desk.windows]
         seated = [e for e in plan_ if e["ws"]]
         # Where to land: on what was in front then.
         main = next((e for e in seated if e["space"]["id"] == saved.get("active_workspace")), seated[0] if seated else None)
-        if not main:
+        if not main and saved["workspaces"]:
             raise Oops("There is no room for it: all ten workspaces are in use.")
         new, avoid = [e for e in seated if not e["open"]], {e["ws"] for e in seated}
         for e in new:
             e["opening"] = Opening(desk, e["space"], e["ws"], e["space"]["name"], False, avoid)
             avoid.add(e["opening"].on)
+        tucked = Opening(desk, {"name": None, **to_pad}, PAD, None, False, avoid) if to_pad else None
         front = next((m["name"] for m in desk.monitors if m["focused"]), None)
         shown = [e for e in new if e["monitor"] == front]
         guide, landed = None, False
@@ -3094,14 +3231,14 @@ def open_session(saved, o, wait, sig=None):
             if shown:
                 lead = main if main in shown else shown[0]
                 up = guide.lift("open", lead["ws"], "" if sig else saved["name"], wait, last=bool(sig), all=in_event([(e["ws"], e["space"]["name"]) for e in shown]))
-            elif not new and main["monitor"] == front and main["ws"] != desk.current:
+            elif not new and main and main["monitor"] == front and main["ws"] != desk.current:
                 up = guide.lift("focus", main["ws"], main["space"]["name"] or "")
             guide = guide if up else None
         told, arrived = set(), [False]
 
         def spot():
             """The one to land on: what was in front, or the first that came if nothing did there."""
-            e = main if main["open"] or main["opening"].at else next((e for e in new if e["opening"].at), None)
+            e = main if not main or main["open"] or main["opening"].at else next((e for e in new if e["opening"].at), None)
             return (None, None) if not e else (e["ws"], None) if e["open"] else (e["opening"].ws, next((a for _, a in sorted(e["opening"].at.items()) if a in desk.windows), None))
 
         def seen():
@@ -3111,8 +3248,8 @@ def open_session(saved, o, wait, sig=None):
                     told.add(id(e))
                     if guide:  # it fills up there while the others are still under way
                         guide.tell(do="part", ws=e["opening"].ws, was=e["ws"])
-            if arrived[0] or stay or not all(e["opening"].shown or e["opening"].done for e in new):
-                return
+            if not new or arrived[0] or stay or not all(e["opening"].shown or e["opening"].done for e in new):
+                return  # what goes on the scratchpad is out of sight: nobody waits for that
             ws, first = spot()
             if ws:
                 arrived[0] = True
@@ -3121,8 +3258,10 @@ def open_session(saved, o, wait, sig=None):
                     go_there(ws, first)
                     landed = True
         try:
-            if new:
-                together([e["opening"] for e in new], wait, seen)
+            if new or tucked:
+                together([*(e["opening"] for e in new), *([tucked] if tucked else [])], wait, seen)
+            if new or not main:
+                pass
             elif guide:
                 arrived[0], landed = True, guide.landed()
             elif not stay:
@@ -3134,18 +3273,21 @@ def open_session(saved, o, wait, sig=None):
         now = Desk()
 
     came = [e for e in new if any(a in now.windows for a in e["opening"].at.values())]
-    ok = bool(came) or not new
+    padded = [a for a in tucked.at.values() if a in now.windows] if tucked else []
+    ok = bool(came or padded) or not (new or tucked)
     if sig and ok:
         deal_with_last(sig)
     where = lambda e: e["opening"].ws if e in new else e["ws"]
     if o["json"]:
-        show({"ok": ok, "action": "opened" if new else "focused", "dry_run": False, "name": saved["name"], "slug": saved["slug"], "workspace": where(main), "in_front": landed is True,
+        show({"ok": ok, "action": "opened" if new or tucked else "focused", "dry_run": False, "name": saved["name"], "slug": saved["slug"], "workspace": where(main) if main else None, "in_front": landed is True,
               "stayed_open": [{"address": a, "class": now.windows[a]["class"], "title": now.windows[a]["title"]} for a in stayed if a in now.windows],
               "workspaces": [{"name": e["space"]["name"], "workspace": where(e), "action": "none" if e["open"] else "skipped" if not e["ws"] else "opened" if e in came else "failed", "arranged": e["opening"].placed if e in new else None,
                               "note": e["opening"].error if e in new else None if e["ws"] else "All ten workspaces there are in use.",
-                              "windows": [{"window": say_window(w), "address": e["opening"].at.get(i), "note": e["opening"].trouble.get(i)} for i, w in enumerate(e["opening"].windows)] if e in new else []} for e in plan_]})
+                              "windows": [{"window": say_window(w), "address": e["opening"].at.get(i), "note": e["opening"].trouble.get(i)} for i, w in enumerate(e["opening"].windows)] if e in new else []} for e in plan_],
+              **({"scratchpad": {"action": "none" if not tucked else "opened" if padded else "failed", "note": tucked.error if tucked else None,
+                                 "windows": [{"window": say_window(w), "address": tucked.at.get(i), "note": tucked.trouble.get(i)} for i, w in enumerate(tucked.windows)] if tucked else []}} if pad else {})})
     else:
-        print(f"Opened {saved['name']}: {len(came)} of {many(len(new), 'workspace')}." if len(came) < len(new) else f"Opened {saved['name']}." if new else f"All of {saved['name']} is open already.")
+        print(f"Opened {saved['name']}: {len(came)} of {many(len(new), 'workspace')}." if len(came) < len(new) else f"Opened {saved['name']}." if new or tucked else f"All of {saved['name']} is open already.")
         for e in plan_:
             print(f"  {called(e['space'])}: " + (f"was open already, on {e['ws']}" if e["open"] else f"on {where(e)}" if e in came else "nothing of it opened" if e["ws"] else "left out, all ten workspaces there are in use"))
             if e in new:
@@ -3153,6 +3295,10 @@ def open_session(saved, o, wait, sig=None):
                     print(f"    {say_window(e['opening'].windows[i])}: {why}")
                 if e["opening"].error:
                     print("    " + e["opening"].error)
+        if pad:
+            print("  Scratchpad: " + ("all of it was there already" if not tucked else f"{len(padded)} of {many(len(tucked.windows), 'window')}" if len(padded) < len(tucked.windows) else many(len(padded), "window")))
+            for i, why in sorted(tucked.trouble.items()) if tucked else ():
+                print(f"    {say_window(tucked.windows[i])}: {why}")
         for a in stayed:
             if a in now.windows:
                 print("  Still open, it may be asking something: " + now.say(a))

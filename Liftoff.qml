@@ -47,6 +47,8 @@ Item {
   property var ringOff: null
   property var titles: ({})
   readonly property var wins: snap ? snap.wins : []
+  readonly property var tucked: snap ? snap.tucked : [] // those on the scratchpad, see below
+  readonly property var all: wins.concat(tucked)
   readonly property var ids: snap ? snap.ids : []
   // Never quite zero, so names and icons load with that first drawing, not
   // halfway up.
@@ -248,7 +250,7 @@ Item {
     return saved.filter(function(s) { return fits(s) && open.indexOf(s.name.toLowerCase()) === -1 }).slice(0, 3)
       .concat(sessions.map(function(s) { return Object.assign({ kind: "session" }, s) }).concat(last ? [Object.assign({}, last, { kind: "last", name: strings.t("session.last") })] : []).filter(fits).slice(0, 3))
   }
-  function found() { return wins.some(hit) || ids.some(meant) }
+  function found() { return all.some(hit) || ids.some(meant) }
   function summonOne(s) {
     if (s && s.kind) { summonSession(s); return }
     if (!s || target !== 1 || held || dropped || swapped || bloom || asking) return
@@ -505,7 +507,7 @@ Item {
       var a = root.arranging, s = a && a.first && root.shown ? root.desktop.snapshot() : null
       if (!a) return
       // Or it has not after all.
-      if (s && a.tries++ < 5 && s.wins.some(function(w) { return w.id === a.first && w.ws !== a.ws })) { root.desktop.refresh(); interval = 40; restart(); return }
+      if (s && a.tries++ < 5 && s.wins.concat(s.tucked).some(function(w) { return w.id === a.first && w.ws !== a.ws && w.ws !== tray })) { root.desktop.refresh(); interval = 40; restart(); return }
       interval = 70
       root.rearrange()
     }
@@ -517,7 +519,7 @@ Item {
     desktop.stopped = false
     if (a.names) takeNames(a.names)
     if (!shown || !snap) return
-    wins.forEach(function(w) { at[w.id] = now(w.ws) })
+    all.forEach(function(w) { at[w.id] = now(w.ws) })
     var mine = bloom && bloom.token === a.token
     follow(from, function() {
       var gone = {}, fly = {}
@@ -528,10 +530,10 @@ Item {
         if (ids.indexOf(to) === -1) gone[to] = shrunk(d)
       })
       ghosts = gone
-      wins.forEach(function(w) { if (at[w.id] && at[w.id] !== w.ws) fly[w.id] = true })
+      all.forEach(function(w) { if (at[w.id] && at[w.id] !== w.ws) fly[w.id] = true })
       flying = fly
       var fresh = {}
-      wins.forEach(function(w) { if (!at[w.id]) fresh[w.id] = true })
+      all.forEach(function(w) { if (!at[w.id]) fresh[w.id] = true })
       coming = Object.assign({}, coming, fresh)
       if (mine) bloomed({ grown: true, all: bloom.all.filter(function(m) { return ids.indexOf(m.ws) !== -1 }) })
       var out = place(p)
@@ -626,6 +628,7 @@ Item {
   function touchdown(s) {
     var w = s.arranged ? win(s.first) : null
     if (w) s.ws = w.ws // should it have gone on meanwhile
+    if (s.ws === tray) s.ws = cur
     if (ids.indexOf(s.ws) === -1) { // on another monitor after all
       bloom = null
       summoned = null
@@ -668,12 +671,14 @@ Item {
   }
 
   // ---- what is on the desktop
-  function names() { titles = Layout.names(wins) }
-  function win(id) { for (var i = 0; i < wins.length; i++) if (wins[i].id === id) return wins[i]; return null }
+  function names() { titles = Layout.names(all) }
+  function win(id) { for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i]; return null }
   function on(ws) { return wins.filter(function(w) { return w.ws === ws }) }
   function hit(w) { return query === "" || (titles[w.id] + " " + w.title + " " + w.cls).toLowerCase().indexOf(query) !== -1 || meant(w.ws) }
   // Is it this workspace by name that is looked for?
-  function meant(ws) { return query !== "" && named(ws).toLowerCase().indexOf(query) !== -1 }
+  function meant(ws) { return ws === tray ? query.length > 2 && strings.t("scratchpad").toLowerCase().indexOf(query) === 0 : query !== "" && named(ws).toLowerCase().indexOf(query) !== -1 }
+  // The one you were in, when the scratchpad is what you came from.
+  function front() { return snap.tuckedUp ? tucked.slice().sort(function(a, b) { return a.order - b.order })[0].id : favourite(cur) }
   function favourite(ws) {
     var l = on(ws).sort(function(a, b) { return a.order - b.order })
     return l.length ? l[0].id : ""
@@ -684,16 +689,16 @@ Item {
     var s = desktop.snapshot()
     if (!s || (snap && s.monitor !== snap.monitor)) return
     if (swapped) {
-      if (s.wins.some(function(w) { return swapped[w.id] && swapped[w.id] !== w.ws })) return // not come through yet
+      if (s.wins.concat(s.tucked).some(function(w) { return swapped[w.id] && swapped[w.id] !== w.ws })) return // not come through yet
       swapped = null
       swapGiveUp.stop()
     }
     if (going && target === 0 && s.cur !== going.ws && (s.cur === going.from || sent[s.cur])) goAgain()
     // Until it is dropped, a held window stays where it was picked up.
     var from = grown || {}
+    if (shows && Date.now() < shows.until) s.tuckedUp = shows.up && s.tucked.length > 0
     if (dropped) {
-      var w = null
-      for (var i = 0; i < s.wins.length; i++) if (s.wins[i].id === dropped.id) w = s.wins[i]
+      var w = s.wins.concat(s.tucked).filter(function(v) { return v.id === dropped.id })[0] || null
       var o = dropped.was
       if (w && (w.ws !== dropped.ws || (o && w.x === o.x && w.y === o.y && w.w === o.w && w.h === o.h))) return // the move has not come through yet
       if (w) from["w" + w.id] = dropped.at
@@ -706,9 +711,11 @@ Item {
       if (s.ids.indexOf(cur) === -1) { s.ids.push(cur); s.ids.sort(function(a, b) { return a - b }) }
       withBloom(s)
       if (target === 1 && s.cur !== snap.cur) { cur = s.cur; look = s.cur }
+      var was = all
       snap = s
+      loft(was)
       if (ids.indexOf(look) === -1) look = cur
-      if (sel && !win(sel)) sel = favourite(look)
+      if (sel && !win(sel)) sel = trayUp && tucked.length ? tucked[Math.min(trayAt, tucked.length - 1)].id : favourite(look)
       names()
       if (then) then()
     }, from)
@@ -763,7 +770,7 @@ Item {
   }
   // Brings a workspace chosen with the keyboard into sight.
   function reveal(ws) {
-    if (!wide || !ws) return
+    if (!wide || !(ws > 0)) return
     var R = gridOf(), x = Layout.spot(R, Math.max(0, ids.indexOf(ws))).c * R.step
     if (x < pan || x + R.w > pan + R.view) { panStop(); rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
   }
@@ -842,6 +849,7 @@ Item {
     for (var g in ghosts) if (!out["p" + g]) out["p" + g] = ghosts[g]
     if (bloom && bloom.fading) bloom.gone.forEach(function(n) { if (out["p" + n]) out["p" + n] = shrunk(out["p" + n]) })
     part(out)
+    trayPlace(out, at)
     return out
   }
   // Where each workspace is in reading order; in the strip the large one counts
@@ -918,7 +926,7 @@ Item {
   // What dropping there would do. Nothing, for a window already alone right there.
   function roomFor(h, g) {
     var i = ids.indexOf(h.from)
-    if (h.from !== cur && on(h.from).length === 1 && (g.at === i || g.at === i + 1)) return null
+    if (i >= 0 && h.from !== cur && on(h.from).length === 1 && (g.at === i || g.at === i + 1)) return null
     var plan = Layout.insert(desktop.used().concat(ids), g.at ? ids[g.at - 1] : 0, g.at < ids.length ? ids[g.at] : Infinity, cur)
     return plan && plan.moves.every(function(m) { return ids.indexOf(m[0]) !== -1 }) ? plan : null
   }
@@ -1017,6 +1025,7 @@ Item {
     }
     if (target === 1 && panStep(dt)) busy = true
     if (flingStep(dt)) busy = true
+    if (trayStep(dt)) busy = true
     if (bloomStep(dt)) busy = true
     for (var k in off) {
       var f = off[k], alive = false
@@ -1030,6 +1039,7 @@ Item {
       if (alive) busy = true
       else delete off[k]
     }
+    landed()
     if (held && held.moved) {
       s = Motion.spring(held.k - held.want, held.vk, 38, dt)
       held.k = held.want + s[0]; held.vk = s[1]
@@ -1090,7 +1100,7 @@ Item {
     if (shown || asleep || !desktop) return
     var s = desktop.fullscreen ? null : desktop.snapshot()
     if (!s) { standby = false; return }
-    snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}; pan = middle(cur); panStop()
+    snap = s; cur = s.cur; look = s.cur; p = 0; vel = 0; off = {}; pan = middle(cur); panStop(); trayReset()
     names()
     compose()
     // Wait on the screen in use, so it is ready there and in nobody's way elsewhere.
@@ -1108,8 +1118,9 @@ Item {
     pan = middle(cur); panStop()
     editing = 0; saving = false; toKeep = 0; kept = null; summon = -1; tapped = 0; query = ""; ring = false; cardShut(); asking = null; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
     superDown = false; clearing = 0; closing = ""; closedAt = null; stays = null; leftAt = Date.now(); flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}; ghosts = {}; flying = {}
+    trayReset()
     names()
-    sel = favourite(cur)
+    sel = front()
     revealed = false
     hush = { x: 0, v: 0 }
     drawn = 0; lag = 0; lagVel = 0
@@ -1121,7 +1132,7 @@ Item {
     desktop.watching = true
     if (standby && panel.screen && panel.screen.name !== s.monitor) panel.remap()
     // Only what is in front of you has to be of this very moment. Woken, all of it is: asking again only takes longer.
-    if (!woken) for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === cur) t.renew() }
+    if (!woken) for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && (t.w.ws === cur || (snap.tuckedUp && t.w.ws === tray))) t.renew() }
     desktop.refresh()
     revealLate.again = false; revealLate.restart()
     compose()
@@ -1196,7 +1207,8 @@ Item {
     if (look !== cur) rebase(function() { look = cur })
     aim(0, speed)
     if (snap && Object.keys(sent).length) {
-      var id = holding ? "" : favourite(cur) // it may be on its way out
+      var id = holding ? "" : front() // it may be on its way out
+      if (!snap.tuckedUp) show(false) // the last one may have been taken from there
       going = { ws: cur, id: id, from: 0, tries: 0 }
       landOn(id, cur)
       if (id) desktop.focusWindow(id)
@@ -1242,6 +1254,8 @@ Item {
     if (!snap || ids.indexOf(ws) === -1) return
     editDone(true)
     cancelDrag()
+    var w = id ? win(id) : null
+    show(w !== null && w.ws === tray)
     // Switch underneath straight away, so the desktop is ready when we land.
     send({ ws: ws, id: id || "", from: snap.cur, tries: 0 })
     rebase(function() { cur = ws; look = ws; if (id) sel = id })
@@ -1268,7 +1282,7 @@ Item {
     if (ids.indexOf(n) === -1 && Math.floor((n - 1) / 10) !== Math.floor((cur - 1) / 10)) { if (n < 9000) leave(); return } // on another monitor
     goTo(n)
   }
-  function pick(id) { var w = win(id); if (w) jump(w.ws, id) }
+  function pick(id, pace) { var w = win(id); if (w) jump(w.ws === tray ? cur : w.ws, id, pace) }
   function nextFree() {
     var plan = Layout.insert(desktop.used().concat(ids), ids[ids.length - 1], Infinity, cur)
     return plan && !plan.moves.length ? plan.at : desktop.freeWorkspace(cur)
@@ -1279,6 +1293,7 @@ Item {
     if (!n) return 0
     var a = snap.area, d = disp.plus, from = {}
     from["p" + n] = { x: d.x, y: d.y, k: d.nw / a.w, nw: a.w, nh: a.h, o: 1 }
+    show(false)
     send({ ws: n, id: "", from: snap.cur, tries: 0 })
     rebase(function() {
       snap = Object.assign({}, snap, { ids: ids.concat([n]).sort(function(x, y) { return x - y }) })
@@ -1300,7 +1315,8 @@ Item {
   // desktop never flashes; but never for long.
   function maybeReveal() {
     if (!shown || revealed) return
-    if (thumbs.count >= on(cur).length && !unseen(on(cur)).length && backdrop.status !== Image.Loading) revealed = true
+    var l = snap.tuckedUp ? on(cur).concat(tucked) : on(cur)
+    if (thumbs.count >= l.length && !unseen(l).length && backdrop.status !== Image.Loading) revealed = true
   }
   function came(id) { if (coming[id]) { var c = Object.assign({}, coming); delete c[id]; coming = c } }
   // Those of these windows of which there is no picture, or not even an old one.
@@ -1320,7 +1336,7 @@ Item {
       if (!again && root.unseen(root.on(root.cur)).some(function(id) { return root.desktop.toplevelFor(id) !== null })) { again = true; restart(); return }
       root.mark("gave up waiting, wallpaper " + backdrop.status)
       var c = Object.assign({}, root.coming)
-      root.unseen(root.wins, true).forEach(function(id) { c[id] = true })
+      root.unseen(root.all, true).forEach(function(id) { c[id] = true })
       root.coming = c
       root.revealed = true
     }
@@ -1406,7 +1422,9 @@ Item {
   // ---- selection
   function select(id) {
     if (!superDown) closedAt = null
-    if (!ring) { ring = true; ringOff = null }
+    var there = win(id), here = win(sel)
+    if (there && there.ws === tray) trayAt = tucked.indexOf(there)
+    if (!ring || (there && here && (there.ws === tray) !== (here.ws === tray))) { ring = true; ringOff = null }
     else if (id !== sel && sel && !still) {
       var a = box("w" + sel), b = box("w" + id), z = ringOff, n = { v: {} }
       for (var i = 0; i < 4; i++) { var e = "xywh"[i]; n[e] = a[e] + (z ? z[e] : 0) - b[e]; n.v[e] = z ? z.v[e] : 0 }
@@ -1421,17 +1439,21 @@ Item {
   function preview(ws) { rebase(function() { look = ws }); sel = favourite(ws); ringOff = null; ringMoved() }
   // Whether there was anywhere to go.
   function arrow(dx, dy) {
+    var at = win(sel)
+    if (trayUp && at && at.ws === tray) return trayArrow(dx, dy)
     if (prefs.view === "strip" && dx) {
       var n = ids[ids.indexOf(look) + dx]
       if (n !== undefined) { preview(n); ring = true }
       return true
     }
+    if (at && at.ws === tray) { sel = favourite(look); at = null } // that is folded away
     if (!ring && sel) { select(sel); return true }
     var r = {}
     wins.forEach(function(w) { if (hit(w) || w.id === sel) r[w.id] = raw["w" + w.id] })
-    if (!sel) { for (var first in r) { select(first); return true } return false }
+    if (!sel) { for (var first in r) { select(first); return true } return dy < 0 && trayInto() }
     var to = Layout.nearest(r, sel, dx, dy)
     if (to) { select(to); reveal(win(to).ws) }
+    else if (dy < 0) return trayInto()
     return !!to
   }
   // Those saved are below everything else.
@@ -1448,13 +1470,17 @@ Item {
     if (savedSoon.running) loadShelf()
     if (!found()) { if (summons.length) summon = 0; return }
     var w = win(sel)
-    if (!(ring && w && hit(w))) { w = win(favourite(ids.filter(meant)[0])); for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
+    if (!(ring && w && hit(w))) { w = win(favourite(ids.filter(meant)[0])); for (var i = 0; i < all.length && !w; i++) if (hit(all[i])) w = all[i] }
     if (!w) {
       // By its name, one with nothing on it.
       var ws = ids.filter(meant)[0]
       if (ws) { if (prefs.view === "strip" && look !== ws) preview(ws); reveal(ws) }
       return
     }
+    goSee(w)
+  }
+  function goSee(w) {
+    if (w.ws === tray) { select(w.id); traySee(w.id); return }
     if (prefs.view === "strip" && look !== w.ws) preview(w.ws)
     select(w.id)
     reveal(w.ws)
@@ -1470,6 +1496,7 @@ Item {
       if (cardOpen) cardShut()
       else if (held && held.moved) cancelDrag()
       else if (query) query = ""
+      else if (trayPinned) trayShut()
       else leave()
       return
     }
@@ -1502,6 +1529,7 @@ Item {
   // ---- pointer
   function inside(r, x, y) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
   function windowAt(x, y) {
+    if (covers(x, y)) return trayWindowAt(x, y)
     var best = null
     wins.forEach(function(w) {
       var b = box("w" + w.id)
@@ -1512,7 +1540,7 @@ Item {
     return best
   }
   function workspaceAt(x, y) {
-    if (prefs.view === "spread") return 0
+    if (prefs.view === "spread" || covers(x, y)) return 0
     if (inside(box("p" + big), x, y)) return big
     for (var i = 0; i < ids.length; i++) if (inside(box("p" + ids[i]), x, y)) return ids[i]
     return 0
@@ -1520,7 +1548,7 @@ Item {
   // The strip above a workspace, with its number: take the whole thing by that.
   readonly property int headH: 26
   function headAt(x, y) {
-    if (prefs.view === "spread") return 0
+    if (prefs.view === "spread" || covers(x, y)) return 0
     for (var i = 0; i < ids.length; i++) {
       // The risen one reaches a little lower, or its own edge would let go of it.
       var b = raw["p" + ids[i]]
@@ -1562,7 +1590,7 @@ Item {
     for (var i = 0; i < ids.length; i++) { var r = raw["p" + ids[i]]; if (inside({ x: r.x, y: r.y - headH, w: r.nw * r.k, h: r.nh * r.k + headH }, x, y)) return ids[i] }
     return 0
   }
-  function atPlus(x, y) { return disp.plus && disp.plus.o > 0.5 && inside(box("plus"), x, y) }
+  function atPlus(x, y) { return !covers(x, y) && disp.plus && disp.plus.o > 0.5 && inside(box("plus"), x, y) }
 
   // Super + W closes the window you point at, or the one the arrow keys chose.
   property bool superDown: false
@@ -1617,9 +1645,13 @@ Item {
   function fingers(dx, dy, ended) {
     var now = Date.now(), dt = Math.max(6, Math.min(40, now - fingerAt)) / 1000
     if (now - fingerAt > 150) { axis = ""; axisX = 0; axisY = 0 }
+    if (ended && axis === "tray") { slideLetGo(now - fingerAt > 90 ? 0 : slideVel); axis = ""; fingerAt = 0; return }
     if (ended) { letGo(); panLetGo(now - fingerAt > 90 ? 0 : panVel); axis = ""; axisX = 0; axisY = 0; fingerAt = 0; return }
     fingerAt = now
     if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || cardOpen || editing) return
+    if (axis === "" && pointer.containsMouse && covers(pointer.mouseX, pointer.mouseY)) axis = "tray"
+    // Up and down it goes the way a page would, whichever way that is set to be.
+    if (axis === "tray") { slideBy(-(Math.abs(dx) >= Math.abs(dy) ? dx : dy * (desktop.naturalScroll === false ? -1 : 1)), dt); return }
     if (axis === "") {
       axisX += dx; axisY += dy
       if (Math.hypot(axisX, axisY) < 5) return
@@ -1708,7 +1740,7 @@ Item {
     var w = win(s.by) || l[0], asks = win(s.front)
     // A dialog comes up on the workspace you were on, away from what it is about.
     if (asks && s.ids.indexOf(asks.id) === -1 && asks.ws !== w.ws) desktop.moveWindow(asks.id, w.ws)
-    if (query === s.query && !editing && !held) { if (prefs.view === "strip" && look !== w.ws) preview(w.ws); select(w.id); reveal(w.ws) }
+    if (query === s.query && !editing && !held) { if (w.ws === tray) trayPinned = true; goSee(w) }
     stays = Object.assign({}, s, { back: true, go: w.id, until: Date.now() + 280 })
   }
   Timer {
@@ -1733,7 +1765,7 @@ Item {
       var own = root.win(s.go) || root.win(there[0]), w = root.win(s.front) || own
       if (w.ws !== own.ws) { if (Date.now() < s.until + 300) return; w = own } // on its way
       root.stays = Object.assign({}, s, { landing: true })
-      root.jump(w.ws, w.id, 25)
+      root.pick(w.id, 25)
     }
   }
   // Where the last one was closed. The next one slides under the pointer, and is not
@@ -1769,6 +1801,7 @@ Item {
     // The second half of a double click on a close button is not about what came after.
     if (spent && Date.now() - spent.t < 700 && Math.hypot(x - spent.x, y - spent.y) < 8) return
     if (railHot) { held = { none: true, go: railHot, sx: x, sy: y }; return }
+    if (trayPress(x, y)) return
     if (cellAt(x, y)) { held = { none: true, dead: true, sx: x, sy: y }; return } // not ours to go to
     if (gripped && onClose(gripped, x, y)) { held = { none: true, close: gripped, sx: x, sy: y }; return }
     if (gripped && onKeep(gripped, x, y)) { held = { none: true, keep: gripped, sx: x, sy: y }; return }
@@ -1780,7 +1813,7 @@ Item {
     held = {
       id: w ? w.id : "", ws: ws, head: head > 0, twice: head > 0 && head === again, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
       gx: (x - d.x) / (d.nw * d.k), gy: (y - d.y) / (d.nh * d.k),
-      k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, spot: null, snug: Infinity, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
+      k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, size: d.k, spot: null, snug: Infinity, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
     }
     pressed = held.id
   }
@@ -1797,9 +1830,10 @@ Item {
     }
     if (h.none) return
     if (!h.moved) {
-      if (Math.hypot(x - h.sx, y - h.sy) < 6 || prefs.view === "spread") return
+      if (Math.hypot(x - h.sx, y - h.sy) < 6 || (prefs.view === "spread" && !h.id)) return
       h.moved = true
       pressed = ""
+      trayMuted = false
       handsOn()
     }
     var now = Date.now(), dt = Math.max(4, now - h.t) / 1000
@@ -1814,14 +1848,17 @@ Item {
   // one to give it that number, or a window to put it there. One on another monitor
   // is not on offer.
   readonly property var rail: {
-    var a = snap ? snap.area : { x: 0, y: 0, w: 1, h: 1 }, w = Style.space(44), g = Style.space(3), h = Style.space(32)
-    return { x: a.x + (a.w - 10 * w - 9 * g) / 2, y: a.y + 14, w: w, h: h, gap: g, base: Math.floor((cur - 1) / 10) * 10 }
+    var a = snap ? snap.area : { x: 0, y: 0, w: 1, h: 1 }
+    return Object.assign({ base: Math.floor((cur - 1) / 10) * 10 }, Layout.rail(a, 2 * Math.round(sWide / 2), Style.space))
   }
+  // S is the scratchpad, at the left end of them; it takes windows from a little further around.
   function cellAt(x, y) {
-    var r = rail, i = Math.floor((x - r.x + r.gap / 2) / (r.w + r.gap)), n = r.base + i + 1
+    var r = rail, takes = held && held.moved
+    if (x < r.line && x >= r.sx - (takes ? Style.space(14) : 4)) return y <= r.y + r.h + (takes ? Style.space(28) : 4) ? tray : 0
+    var i = Math.floor((x - r.x + r.gap / 2) / (r.w + r.gap)), n = r.base + i + 1
     return y <= r.y + r.h + (held && held.moved ? 10 : 4) && i >= 0 && i < 10 ? n : 0
   }
-  function railAt(x, y) { var n = cellAt(x, y); return n && !desktop.elsewhere(n) ? n : 0 }
+  function railAt(x, y) { var n = cellAt(x, y); return n === tray ? held && held.ws ? 0 : n : n && !desktop.elsewhere(n) ? n : 0 }
   readonly property int railHot: target === 1 && p > 0.6 && !held && !cardOpen && !editing && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
   function cellOf(n) {
     var r = rail, a = snap.area
@@ -1830,7 +1867,9 @@ Item {
   // What is held never covers the numbers: nearing them it gets smaller, and it
   // stops just below them.
   function under(h) { return rail.y + rail.h + 4 + (h.ws ? headH + 4 : 8) }
-  function least(h) { return Math.min(raw["p" + h.from].k, Style.space(190) / h.nw) }
+  function least(h) { return Math.min(scaleOf(h, 0), Style.space(h.rail === tray ? 110 : 190) / h.nw) }
+  // How large it is on a workspace. One off the scratchpad, or in the spread, is as large as it was taken up.
+  function scaleOf(h, over) { return over > 0 ? raw["p" + over].k : h.from > 0 && prefs.view !== "spread" ? raw["p" + h.from].k : h.size }
   function heldAt(h) {
     var low = under(h), x = h.x - h.gx * h.nw * h.k, y = Math.max(low, h.y - h.gy * h.nh * h.k)
     return { x: x + (h.x - h.nw * h.k / 2 - x) * h.dock, y: y + (low - y) * h.dock }
@@ -1861,10 +1900,10 @@ Item {
       heldChanged()
       return
     }
-    var aim = h.ws ? { over: slotAt(x, y) } : aimAt(x, y, h.from)
+    var aim = h.ws ? { over: slotAt(x, y) } : prefs.view === "spread" ? { over: 0 } : aimAt(x, y, h.from)
     if (cellAt(x, y) || (aim.gap && !roomFor(h, aim.gap))) aim = { over: 0 }
     h.over = aim.over
-    var small = raw["p" + (h.over > 0 ? h.over : h.from)].k
+    var small = scaleOf(h, h.over)
     h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * (h.ws ? 1.04 : 1.35) : small * 1.04
     h.spot = spotFor(h, x, y)
     // Small enough to leave the half it would take in sight, and no larger again
@@ -1889,7 +1928,8 @@ Item {
     if (h.none) {
       if (Math.hypot(x - h.sx, y - h.sy) > 12) return
       if (h.dead) return
-      if (h.go) { if (railAt(x, y) === h.go) goTo(h.go) }
+      if (h.go === tray) { if (railAt(x, y) === tray) trayTap() }
+      else if (h.go) { if (railAt(x, y) === h.go) goTo(h.go) }
       else if (h.keep) { if (onKeep(h.keep, x, y)) keepOne(h.keep) }
       else if (h.close) { if (onClose(h.close, x, y)) clearOne(h.close) }
       else if (atPlus(x, y)) fresh()
@@ -1910,7 +1950,9 @@ Item {
       return
     }
     var at = resting(h), to = h.over
-    if (h.rail && !to) { insert(h, null, at, h.rail); return }
+    if (h.rail === tray && h.from !== tray) { trayMuted = true; put(h.id, tray, at); return }
+    if (h.rail === tray) trayMuted = true
+    else if (h.rail && !to) { insert(h, null, at, h.rail); return }
     if (to === -1 && gap) { insert(h, gap, at); return }
     // Beside one on its own workspace, unless that is where it is already.
     var s = h.spot, w = win(h.id), same = s && w && Math.max(Math.abs(s.x - w.x), Math.abs(s.y - w.y), Math.abs(s.w - w.w), Math.abs(s.h - w.h)) < 24
@@ -1920,6 +1962,7 @@ Item {
     }
     var f = {}
     f["w" + h.id] = at
+    if (h.from === tray) aloftNow(h.id)
     rebase(function() { gap = null }, f)
   }
   // Hold it where it was let go until Hyprland says where it landed.
@@ -1936,7 +1979,7 @@ Item {
   // numbers, and the window stays put until Hyprland says how it fits there.
   function insert(h, g, at, n) {
     var plan = n ? { at: n, moves: [] } : roomFor(h, g)
-    if (!plan) { var f = {}; f["w" + h.id] = at; rebase(function() { gap = null }, f); return }
+    if (!plan) { var f = {}; f["w" + h.id] = at; if (h.from === tray) aloftNow(h.id); rebase(function() { gap = null }, f); return }
     var map = {}, from = {}, want = {}, a = snap.area, d = disp.slot
     plan.moves.forEach(function(m) { map[m[0]] = m[1] })
     var now = function(n) { return map[n] || n }
@@ -1952,13 +1995,17 @@ Item {
     sent = moved
     dropped = { id: h.id, ws: plan.at, at: at }
     dropGiveUp.restart()
+    var was = all, mine = win(h.id)
     rebase(function() {
       gap = null; slotWas = null
       snap = Object.assign({}, snap, {
         cur: now(snap.cur),
         ids: ids.map(now).filter(function(n) { return n !== gone }).concat([plan.at]).sort(function(x, y) { return x - y }),
-        wins: wins.map(function(w) { return Object.assign({}, w, { ws: w.id === h.id ? plan.at : now(w.ws) }) })
+        wins: (mine && mine.ws === tray ? wins.concat([mine]) : wins).map(function(w) { return Object.assign({}, w, { ws: w.id === h.id ? plan.at : now(w.ws) }) }),
+        tucked: tucked.filter(function(w) { return w.id !== h.id })
       })
+      if (!tucked.length && snap.tuckedUp) snap.tuckedUp = false
+      loft(was)
       cur = now(cur); look = look === h.from && gone ? cur : now(look)
     }, from)
     wins.forEach(function(w) { if (w.id === h.id || plan.moves.some(function(m) { return m[1] === w.ws })) want[w.id] = w.ws })
@@ -1968,6 +2015,208 @@ Item {
     desktop.insertWorkspace(plan.moves, h.id, plan.at)
     desktop.refresh()
   }
+  // ---- the scratchpad: S beside the numbers, with the icons of what is on it
+  // Point at S and a tray unfolds under it, with its windows; click S and it stays. It is
+  // always in the middle of the screen, and scrolls sideways when there are more than fit.
+  // Windows are taken there and from there like anywhere else. Folded, they are still drawn,
+  // too faint to see, so that it can unfold at once.
+  readonly property int tray: Layout.TUCKED
+  readonly property bool selAway: tucked.some(function(w) { return w.id === sel })
+  readonly property int trayAll: tucked.length
+  readonly property var sFit: Layout.capsule(trayAll, Style.space)
+  property real sWide: sFit.w
+  Behavior on sWide { enabled: root.shown; NumberAnimation { duration: Style.duration(190); easing.type: Easing.OutCubic } }
+  onSWideChanged: if (shown) tick.start()
+  property var trayBox: ({ x: 0, y: 0, w: 0, h: 0, view: { x: 0, y: 0, w: 0, h: 0 }, cells: {}, max: 0, slide: 0 })
+  property bool trayPinned: false  // it stays, until a click elsewhere
+  property bool trayNear: false    // the pointer is at it, or on its way there
+  property bool trayMuted: false   // not again before the pointer has been away
+  property int trayAt: 0           // where in it the keyboard is
+  property var trayFold: ({ x: 0, v: 0 }) // 0 folded, 1 all there
+  property bool trayOut: false     // its windows are in it, not in S
+  property var aloft: ({})         // windows on their way there or from there
+  readonly property bool trayFree: target === 1 && p > 0.6 && !swiping && !cardOpen && !editing && !(held && held.moved) && !bloom && !summoned && !arranging && !asking
+  // Looked for and found there, it shows them, unless that would hide the one that is chosen.
+  readonly property bool traySought: {
+    if (query === "" || summon >= 0 || !tucked.some(hit)) return false
+    var w = win(sel), b = w && w.ws !== tray && hit(w) ? raw["w" + w.id] : null, T = trayBox
+    return !b || b.y >= T.y + T.h || b.y + b.nh * b.k <= T.y || b.x >= T.x + T.w || b.x + b.nw * b.k <= T.x
+  }
+  readonly property bool trayUp: trayFree && (trayPinned || trayNear || traySought)
+  onTrayUpChanged: Qt.callLater(trayTurned) // what follows moves things, which trayUp itself looks at
+  function trayTurned() {
+    if (!shown || !snap) return
+    if (trayUp && !trayOut) { slideStop(); slide = 0; rebase(function() { trayOut = true }) }
+    if (trayUp && win(sel) && win(sel).ws === tray && ring) traySee(sel)
+    tick.start()
+  }
+  onTrayFreeChanged: if (!trayFree && target === 1) trayPinned = trayNear = false
+  function trayReset() { trayPinned = trayNear = trayMuted = trayOut = false; trayFold = { x: 0, v: 0 }; aloft = {}; slide = 0; slideStop(); shows = null; openSoon.stop(); closeLate.stop() }
+  function trayShut() {
+    trayPinned = trayNear = false
+    trayMuted = true
+    openSoon.stop(); closeLate.stop()
+    var w = win(sel)
+    if (w && w.ws === tray) { sel = favourite(look); ring = false; ringOff = null }
+  }
+  function trayTap() { if (trayPinned) trayShut(); else { trayMuted = false; trayPinned = true } }
+
+  // Where all of that is, for any p. Coming from the scratchpad, its windows go up from where
+  // they are on the desktop, and down there again.
+  function trayPlace(out, at) {
+    var a = snap.area, r = rail, up = Style.space(8), drop = -up * (1 - trayFold.x)
+    var T = trayBox = Layout.tray({ area: a, top: r.y + r.h + 4 + up, wins: tucked, slide: slide, unit: Style.space, none: nothing.implicitWidth })
+    var fold = Math.min(1, trayFold.x), see = fold * Math.max(0, Math.min(1, (at - 0.6) / 0.4))
+    out.tray = { x: T.x, y: T.y + drop, k: 1, nw: T.w, nh: T.h, o: see }
+    tucked.forEach(function(w, i) {
+      var c = T.cells[w.id], up = aloft[w.id] === true, to
+      if (trayOut) to = { x: c.x, y: c.y + drop, k: c.k, o: up ? 1 : c.seen ? fold : 0 }
+      else {
+        var k = sFit.side * 1.2 / Math.max(w.w, w.h), n = Math.min(i, Math.max(0, sFit.icons - 1))
+        to = { x: r.sx + (trayAll > 0 ? sFit.left + n * sFit.step + sFit.side / 2 : r.sw / 2) - w.w * k / 2, y: r.y + r.h / 2 - w.h * k / 2, k: k, o: up ? 1 : 0 }
+      }
+      var q = snap.tuckedUp ? Layout.mix({ x: a.x + w.x, y: a.y + w.y, k: 1, o: 1 }, to, Layout.zoom(at, to.k)) : to
+      if (!snap.tuckedUp) q.o *= Math.max(0, Math.min(1, (at - 0.6) / 0.4))
+      q.nw = w.w; q.nh = w.h
+      out["w" + w.id] = q
+    })
+  }
+  function trayStep(dt) {
+    if (target !== 1) return false // on the way down it stays as it is
+    var to = trayUp ? 1 : 0, f = trayFold, s, busy = false
+    if (f.x !== to || f.v !== 0) {
+      s = still ? [0, 0] : Motion.spring(f.x - to, f.v, trayUp ? 23 : 32, dt)
+      busy = Math.abs(s[0]) > 0.002 || Math.abs(s[1]) > 0.02
+      trayFold = busy ? { x: to + s[0], v: s[1] } : { x: to, v: 0 }
+    }
+    if (!to && !busy && trayOut) rebase(function() { trayOut = false })
+    if (slideHeld && Date.now() - slideStamp > 140) slideLetGo(0)
+    if (slideHeld) return true
+    var end = Math.max(0, Math.min(trayBox.max, slide))
+    if (slideGoal === null) { if (end === slide) return busy; slideGoal = end }
+    slideGoal = Math.max(0, Math.min(trayBox.max, slideGoal))
+    s = still ? [0, 0] : Motion.spring(slide - slideGoal, slideVel, slidePace, dt)
+    slide = slideGoal + s[0]; slideVel = s[1]
+    if (Math.abs(s[0]) > 0.3 || Math.abs(slideVel) > 5) return true
+    slide = slideGoal; slideStop()
+    return busy
+  }
+  // Whether this point is on the tray: what is under it is not to be had.
+  function covers(x, y) { return trayUp && trayFold.x > 0.3 && inside(box("tray"), x, y) }
+  function trayWindowAt(x, y) {
+    var v = trayBox.view
+    if (x < v.x || x > v.x + v.w) return null
+    return tucked.filter(function(w) { return inside(box("w" + w.id), x, y) })[0] || null
+  }
+
+  // Only a pointer that moves unfolds it or lets it go: not what moves under it. On its way
+  // over from S there is time, also across the numbers in between.
+  Timer { id: openSoon; interval: 50; onTriggered: root.trayNear = root.trayFree }
+  Timer { id: closeLate; interval: 220; onTriggered: root.trayNear = false }
+  function trayPoint(x, y, there) {
+    var r = rail, n = there ? cellAt(x, y) : 0, s = { x: r.sx, y: r.y, w: r.sw, h: r.h }, b = box("tray")
+    if (n !== tray) trayMuted = false
+    var on = n === tray && !trayMuted, way = there && trayUp && Layout.between(s, b, x, y)
+    if (on || (there && trayUp && inside(b, x, y)) || (way && n === 0)) {
+      closeLate.stop()
+      if (trayUp) trayNear = true
+      else if (trayFree && !openSoon.running) openSoon.restart()
+      return
+    }
+    openSoon.stop()
+    if (trayNear && (way || !closeLate.running)) { closeLate.interval = way ? 450 : 220; closeLate.restart() }
+  }
+  // A click on it, or while it is there.
+  function trayPress(x, y) {
+    if (covers(x, y)) {
+      var v = trayBox.view, edge = Style.space(28)
+      // Half in sight at an end, one comes into sight first.
+      var by = trayBox.max && inside({ x: trayBox.x, y: v.y, w: trayBox.w, h: v.h }, x, y) ? x < v.x + edge && slide > 1 ? -1 : x > v.x + v.w - edge && slide < trayBox.max - 1 ? 1 : 0 : 0
+      if (by) slideTo(slide + by * v.w * 0.7)
+      else if (trayWindowAt(x, y)) return false
+      held = { none: true, dead: true, sx: x, sy: y }
+      return true
+    }
+    if (!trayPinned) return false
+    trayShut()
+    if (windowAt(x, y) || workspaceAt(x, y) || headAt(x, y) || atPlus(x, y)) return false
+    held = { none: true, dead: true, sx: x, sy: y }
+    return true
+  }
+  function trayInto() {
+    if (!trayAll || !trayFree || (query && !tucked.some(hit))) return false
+    trayPinned = true
+    var w = tucked[Math.min(trayAt, trayAll - 1)]
+    if (!hit(w)) w = tucked.filter(hit)[0]
+    select(w.id); traySee(w.id)
+    return true
+  }
+  function trayArrow(dx, dy) {
+    var l = tucked.filter(function(w) { return hit(w) || w.id === sel }), i = l.indexOf(win(sel))
+    if (!ring) { select(sel); return true }
+    if (dx) { if (l[i + dx]) { select(l[i + dx].id); traySee(sel) } return true }
+    if (dy < 0) return true
+    if (query && !wins.some(hit)) return false
+    // Back down, to what is below.
+    trayShut()
+    var w = win(favourite(look))
+    if (!w || !hit(w)) w = wins.filter(hit)[0]
+    if (w) goSee(w)
+    return true
+  }
+
+  // Its scrolling: along with the fingers, further with a push, a wheel a notch at a time.
+  property real slide: 0
+  property real slideVel: 0
+  property real slideStamp: 0
+  property bool slideHeld: false
+  property var slideGoal: null
+  property real slidePace: 18
+  function slideStop() { slideVel = 0; slideHeld = false; slideGoal = null }
+  function slideTo(x) { slideHeld = false; slideGoal = Math.max(0, Math.min(trayBox.max, x)); slidePace = 18; tick.start() }
+  function traySee(id) { var T = trayBox; if (T.max) slideTo(Layout.slideTo(Object.assign({}, T, { slide: slideGoal === null ? slide : slideGoal }), id, Style.space(44))) }
+  function slideBy(by, dt) {
+    if (!by || !trayBox.max) return
+    var edge = (slide < 0 && by < 0) || (slide > trayBox.max && by > 0)
+    by *= edge ? 0.35 : 1.6
+    slideHeld = true; slideGoal = null
+    slideVel += (by / dt - slideVel) * 0.4
+    slideStamp = Date.now()
+    slide += by
+    compose()
+    tick.start()
+  }
+  function slideLetGo(v) {
+    if (!slideHeld) return
+    slideHeld = false
+    slidePace = 9
+    slideGoal = Math.max(0, Math.min(trayBox.max, slide + v / slidePace))
+    slideVel = Motion.landing(v, slideGoal - slide, slidePace)
+    tick.start()
+  }
+
+  // The windows that went there, or came from there, since it was like this. They fly over
+  // everything, and those that go into S are gone once they are there.
+  function loft(was) {
+    var before = {}, up = null
+    was.forEach(function(w) { before[w.id] = w.ws })
+    all.forEach(function(w) { if (before[w.id] && before[w.id] !== w.ws && (w.ws === tray || before[w.id] === tray)) { up = up || Object.assign({}, aloft); up[w.id] = true } })
+    if (up) aloft = up
+  }
+  function inTray(id) { return !aloft[id] && !(held !== null && held.moved === true && held.id === id) && !(dropped !== null && dropped.id === id) && !(snap.tuckedUp && p < 0.999) }
+  function aloftNow(id) { var up = Object.assign({}, aloft); up[id] = true; aloft = up }
+  function landed() {
+    var left = null
+    for (var id in aloft) if (!off["w" + id] && !(dropped && dropped.id === id)) { left = left || Object.assign({}, aloft); delete left[id] }
+    if (left) aloft = left
+  }
+  // It is to come down with us, or not to be there. Until Hyprland says so itself.
+  property var shows: null
+  function show(up) {
+    if (up || (snap.tuckedUp && !up) || (Object.keys(sent).length && !trayAll)) { if (!up) desktop.hideScratchpad(); shows = { up: up, until: Date.now() + 900 } }
+    if (snap.tuckedUp !== up) rebase(function() { snap = Object.assign({}, snap, { tuckedUp: up }) })
+  }
+
   // Back to its own place, at the speed it was let go.
   function settle(h) {
     var f = {}, at = resting(h)
@@ -1983,7 +2232,7 @@ Item {
     var s = desktop.snapshot(), was = calledWas
     calledWas = null
     // It never came through: the names go back as well.
-    if (was && swapped && s && s.wins.some(function(w) { return swapped[w.id] && swapped[w.id] !== w.ws })) rename(function() { return was })
+    if (was && swapped && s && s.wins.concat(s.tucked).some(function(w) { return swapped[w.id] && swapped[w.id] !== w.ws })) rename(function() { return was })
     swapped = null
     follow()
   }
@@ -2022,6 +2271,7 @@ Item {
     if (h.ws) { settle(h); return }
     var f = {}
     f["w" + h.id] = resting(h)
+    if (h.from === tray) aloftNow(h.id)
     rebase(function() { gap = null }, f)
   }
 
@@ -2181,12 +2431,18 @@ Item {
 
         Repeater {
           id: thumbs
-          model: ScriptModel { values: root.wins.map(function(w) { return w.id }) }
+          model: ScriptModel { values: root.all.map(function(w) { return w.id }) }
           onCountChanged: root.maybeReveal()
           Thumb {
             required property string modelData
             readonly property var w: root.win(modelData)
             windowId: modelData
+            // In the tray, and cut off where that ends, unless it is on its way.
+            readonly property bool away: w !== null && w.ws === root.tray
+            readonly property Item place: away && root.inTray(modelData) ? trayWorld : world
+            onPlaceChanged: parent = place
+            onParentChanged: if (parent && parent !== place) parent = place
+            kept: away
             picture: root.desktop ? root.desktop.picture : null
             r: root.disp["w" + modelData] || null
             lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
@@ -2197,21 +2453,22 @@ Item {
             // Never an empty tile: it is there as soon as its picture is.
             property real come: root.coming[modelData] ? 0 : 1
             Behavior on come { enabled: come === 0; NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
-            live: root.shown && root.revealed && !(root.desktop && root.desktop.parting[modelData])
+            live: root.shown && root.revealed && (!away || root.trayUp || root.snap.tuckedUp || lifted || root.aloft[modelData] === true) && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
             // overview opens that hands over to the selection.
             readonly property bool flies: root.flying[modelData] === true
-            line: lifted || flies || (root.p < 0.02 && w && w.ws === root.cur && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
+            line: lifted || flies || (root.p < 0.02 && w && w.ws === root.cur && !root.snap.tuckedUp && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
+              || (root.p < 0.02 && away && root.snap.tuckedUp && (root.target === 0 ? root.sel : root.front()) === modelData)
               ? Commons.Color.accent : Qt.rgba(0.35, 0.35, 0.35, 0.67)
-            z: lifted ? 800 : flies ? 331 + (w && w.floating ? 4 : 0) + (w ? Math.max(0, 4 - w.order) : 0) : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
+            z: lifted ? 800 : root.aloft[modelData] ? 790 : away ? 620 + (w.floating ? 10 : 0) + Math.max(0, 9 - w.order) : flies ? 331 + (w && w.floating ? 4 : 0) + (w ? Math.max(0, 4 - w.order) : 0) : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
             onReadyChanged: {
               root.maybeReveal()
               if (ready) root.came(modelData)
             }
             // One that opens while all is up.
-            Component.onCompleted: { var n = root.win(modelData); if (root.revealed && !ready && n && !root.kin(n.ws)) { var c = Object.assign({}, root.coming); c[modelData] = true; root.coming = c } }
+            Component.onCompleted: { parent = place; var n = root.win(modelData); if (root.revealed && !ready && n && !root.kin(n.ws) && (n.ws !== root.tray || root.trayUp)) { var c = Object.assign({}, root.coming); c[modelData] = true; root.coming = c } }
             // Should there never be one, it is there without.
             Timer { interval: 1200; running: root.coming[modelData] === true; onTriggered: root.came(modelData) }
           }
@@ -2351,10 +2608,124 @@ Item {
           }
         }
         Rectangle {
+          // behind the scratchpad it is a little darker
+          anchors.fill: parent
+          z: 610
+          visible: opacity > 0
+          opacity: root.snap !== null && root.snap.tuckedUp && root.desktop && root.desktop.dim ? root.desktop.dim * Math.max(0, 1 - 1.6 * root.p) : 0
+          color: "black"
+        }
+        Item {
+          // the scratchpad, unfolded
+          id: trayCard
+          readonly property var b: root.box("tray")
+          readonly property var v: root.trayBox.view
+          readonly property color ink: Commons.Color.foreground
+          readonly property int pad: 4 // the outline of the chosen one goes around it
+          z: 640
+          x: b.x; y: b.y; width: b.w; height: b.h
+          RectangularShadow { anchors.fill: parent; radius: Style.cornerRadius; blur: 34; offset.y: 10; color: Qt.rgba(0, 0, 0, 0.45); opacity: trayCard.b.o; visible: opacity > 0 }
+          Rectangle {
+            anchors.fill: parent
+            visible: opacity > 0
+            opacity: trayCard.b.o
+            radius: Style.cornerRadius
+            color: Commons.Color.background
+            border.width: Math.max(1, Style.space(2))
+            border.color: trayCard.ink
+            Text {
+              id: trayName
+              x: Style.space(16)
+              height: Style.space(38)
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              text: strings.t("scratchpad")
+              color: trayCard.ink
+              font { family: Style.font.family; pixelSize: Style.font.title; bold: true }
+            }
+            Text {
+              anchors { right: parent.right; rightMargin: Style.space(16) }
+              height: Style.space(38)
+              visible: root.trayAll > 0
+              verticalAlignment: Text.AlignVCenter
+              textFormat: Text.PlainText
+              text: root.trayAll === 1 ? strings.t("saved.window") : strings.t("saved.windows").arg(Commons.I18n.formatNumber(root.trayAll))
+              color: Qt.alpha(trayCard.ink, 0.65)
+              font { family: Style.font.family; pixelSize: Style.font.bodySmall }
+            }
+            Text {
+              id: nothing
+              x: (parent.width - width) / 2
+              y: Style.space(38)
+              visible: root.trayAll === 0
+              textFormat: Text.PlainText
+              text: strings.t("scratchpad.empty")
+              color: Qt.alpha(trayCard.ink, 0.7)
+              font { family: Style.font.family; pixelSize: Style.font.body }
+            }
+          }
+          Item {
+            id: trayView
+            clip: true
+            x: Style.space(16) - trayCard.pad; y: Style.space(38) - trayCard.pad
+            width: Math.max(0, trayCard.width - 2 * x); height: trayCard.v.h + 2 * trayCard.pad
+            Item {
+              id: trayWorld // in screen coordinates, like everything
+              x: -trayView.x - trayCard.x; y: -trayView.y - trayCard.y
+              Rectangle {
+                readonly property var b: root.box("w" + root.sel)
+                z: 700
+                visible: root.selAway && root.ring && root.summon < 0 && root.trayUp
+                x: b.x + (ringBox.o ? ringBox.o.x : 0) - 3; y: b.y + (ringBox.o ? ringBox.o.y : 0) - 3
+                width: b.w + (ringBox.o ? ringBox.o.w : 0) + 6; height: b.h + (ringBox.o ? ringBox.o.h : 0) + 6
+                color: "transparent"
+                border.width: 3
+                border.color: Commons.Color.accent
+                radius: Style.cornerRadius
+              }
+            }
+          }
+          Repeater {
+            // There is more that way.
+            model: 2
+            Rectangle {
+              id: more
+              required property int index
+              readonly property real hidden: index ? root.trayBox.max - root.slide : root.slide
+              x: index ? trayView.x + trayView.width - width : trayView.x
+              y: trayView.y
+              width: Style.space(44); height: trayView.height
+              opacity: trayCard.b.o * Math.max(0, Math.min(1, hidden / 40))
+              visible: opacity > 0
+              gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: more.index ? 1 : 0; color: Commons.Color.background }
+                GradientStop { position: more.index ? 0.55 : 0.45; color: Qt.alpha(Commons.Color.background, 0.8) }
+                GradientStop { position: more.index ? 0 : 1; color: Qt.alpha(Commons.Color.background, 0) }
+              }
+              Item {
+                x: more.index ? parent.width - width - 3 : 3
+                anchors.verticalCenter: parent.verticalCenter
+                width: 8; height: 14
+                Repeater {
+                  model: [-1, 1]
+                  Rectangle {
+                    required property int modelData
+                    x: -1; y: 6 + modelData * 3.2
+                    width: 10; height: 2; antialiasing: true
+                    rotation: (more.index ? 45 : -45) * modelData * -1
+                    color: trayCard.ink
+                  }
+                }
+              }
+            }
+          }
+        }
+        Rectangle {
           id: ringBox
           z: root.flung ? 807 : 320
           visible: opacity > 0
-          opacity: root.ring && root.sel !== "" && root.summon < 0 && root.target === 1 && root.p > 0.5 && !(root.held && root.held.moved) ? 1 : 0
+          opacity: root.ring && root.sel !== "" && !root.selAway && root.summon < 0 && root.target === 1 && root.p > 0.5 && !(root.held && root.held.moved) ? 1 : 0
           Behavior on opacity { NumberAnimation { duration: Style.duration(70) } }
           color: "transparent"
           border.width: 3
@@ -2521,19 +2892,24 @@ Item {
           }
         }
         Repeater {
-          model: ScriptModel { values: root.prefs.names === "show" ? root.wins.map(function(w) { return w.id }) : [] }
+          model: ScriptModel { values: root.prefs.names === "show" ? root.all.map(function(w) { return w.id }) : [] }
           Tag {
             required property string modelData
             readonly property var w: root.win(modelData)
             readonly property var b: root.box("w" + modelData)
-            readonly property bool below: root.prefs.view === "spread"
+            readonly property bool away: w !== null && w.ws === root.tray
+            readonly property Item place: away && root.inTray(modelData) ? trayWorld : world
+            onPlaceChanged: parent = place
+            onParentChanged: if (parent && parent !== place) parent = place
+            Component.onCompleted: parent = place
+            readonly property bool below: root.prefs.view === "spread" && !away
             readonly property bool up: root.held !== null && root.held.moved === true && root.held.id === modelData
-            z: up ? 810 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
+            z: up ? 810 : away || root.aloft[modelData] ? 791 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
             icon: w ? root.iconFor(w.cls) : ""
             selected: root.ring && root.summon < 0 && root.sel === modelData
-            room: Math.max(0, Math.round(b.w - (below ? 0 : 10)))
+            room: Math.max(0, Math.round((away && root.trayOut && root.trayBox.cells[modelData] ? Math.max(b.w, root.trayBox.cells[modelData].w) : b.w) - (below ? 0 : 10)))
             visible: opacity > 0 && room >= 60
             opacity: root.labels * b.o * (w !== null && root.lit(w.ws) ? 1 : root.quiet) * (w !== null ? root.coming[modelData] ? 0 : root.veil(w.ws) : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
             x: Math.round(b.x + (b.w - width) / 2)
@@ -2578,6 +2954,7 @@ Item {
           id: pointer
           anchors.fill: parent
           hoverEnabled: true
+          onContainsMouseChanged: root.trayPoint(mouseX, mouseY, containsMouse)
           acceptedButtons: Qt.LeftButton
           // Windows sliding under a resting pointer are not a choice.
           property real lx: -1
@@ -2592,7 +2969,8 @@ Item {
             var m = Math.max(Math.abs(x), Math.abs(y)), px = Math.max(Math.abs(e.pixelDelta.x), Math.abs(e.pixelDelta.y))
             var f = e.phase !== Qt.NoScrollPhase || m < 14 || (px > 0 && m >= 12 * (px - 0.6))
             var z = f ? 12 * (root.desktop && root.desktop.scrollFactor || 1) : 1
-            if (!f) root.scroll(x, y, false)
+            if (!f && root.covers(e.x, e.y)) root.slideTo((root.slideGoal === null ? root.slide : root.slideGoal) - (Math.abs(x) >= Math.abs(y) ? x : y) * 2)
+            else if (!f) root.scroll(x, y, false)
             else root.fingers(x / z, y / z * (root.desktop && root.desktop.naturalScroll === false ? -1 : 1), e.phase === Qt.ScrollEnd)
           }
           onPositionChanged: function(m) {
@@ -2601,6 +2979,7 @@ Item {
             lx = m.x; ly = m.y
             if (root.spent && Math.hypot(m.x - root.spent.x, m.y - root.spent.y) >= 8) root.spent = null
             if (!first) root.drag(m.x, m.y)
+            if (!first) root.trayPoint(m.x, m.y, true)
           }
           onReleased: function(m) { root.lift(m.x, m.y) }
           onCanceled: root.cancelDrag()
@@ -2614,9 +2993,10 @@ Item {
           readonly property var r: root.rail
           readonly property bool taking: root.held !== null && root.held.moved === true
           readonly property int aimed: root.held && root.held.rail ? root.held.rail : root.railHot
+          readonly property real first: r.x - r.sx // where the numbers begin
           z: 815
-          x: r.x; y: r.y - 10 * (1 - root.labels)
-          width: 10 * r.w + 9 * r.gap; height: r.h
+          x: r.sx; y: r.y - 10 * (1 - root.labels)
+          width: r.total; height: r.h
           opacity: root.labels
           visible: opacity > 0.01
           RectangularShadow { anchors { fill: parent; margins: -4 } blur: 18; offset.y: 4; color: Qt.rgba(0, 0, 0, 0.16) }
@@ -2630,15 +3010,74 @@ Item {
           Rectangle {
             // glides along to the number you are at
             property int last: 1
-            readonly property int n: railBox.aimed
+            readonly property int n: Math.max(0, railBox.aimed)
             onNChanged: if (n) last = n
-            x: (last - railBox.r.base - 1) * (railBox.r.w + railBox.r.gap)
+            x: railBox.first + (last - railBox.r.base - 1) * (railBox.r.w + railBox.r.gap)
             Behavior on x { enabled: railBox.aimed > 0; NumberAnimation { duration: Style.duration(80); easing.type: Easing.OutCubic } }
             width: railBox.r.w; height: railBox.r.h
             radius: Style.cornerRadius
             color: railBox.taking ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, 0.12)
             opacity: n ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Style.duration(70) } }
+          }
+          Rectangle { x: railBox.r.line - railBox.r.sx; y: (parent.height - height) / 2; width: 1; height: Style.space(22); color: Qt.alpha(Commons.Color.foreground, 0.22) }
+          Rectangle {
+            // S, the scratchpad: with what is on it, and lit up for as long as there is a window to drop
+            id: pad
+            readonly property var fit: root.sFit
+            readonly property bool taking: railBox.taking && root.held.id !== ""
+            readonly property bool own: taking && root.held.from === root.tray
+            readonly property bool hot: taking && railBox.aimed === root.tray
+            readonly property bool open: root.trayUp || (!railBox.taking && railBox.aimed === root.tray)
+            readonly property bool sought: root.query !== "" && root.tucked.some(root.hit)
+            readonly property bool used: root.trayAll > 0 || open || taking
+            readonly property color ink: hot ? Commons.Color.background : taking || sought ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 1 : 0.45)
+            width: railBox.r.sw; height: railBox.r.h
+            radius: Style.cornerRadius
+            scale: hot ? 1.1 : taking && !own ? 1.04 : 1
+            Behavior on scale { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
+            color: hot ? Commons.Color.accent : taking ? Qt.alpha(Commons.Color.accent, 0.14) : open ? Qt.alpha(Commons.Color.foreground, 0.14) : "transparent"
+            Behavior on color { ColorAnimation { duration: Style.duration(70) } }
+            border.width: taking || sought ? 2 : 1
+            border.color: taking || sought ? Commons.Color.accent : root.snap !== null && root.snap.tuckedUp ? Commons.Color.foreground : "transparent"
+            Text {
+              x: root.trayAll > 0 ? Style.space(9) : (parent.width - width) / 2
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "S"
+              color: pad.ink
+              font { family: Style.font.family; pixelSize: Style.font.body; bold: pad.used }
+            }
+            Repeater {
+              model: ScriptModel { values: root.tucked.slice(0, pad.fit.icons).map(function(w) { return w.id }) }
+              Image {
+                required property string modelData
+                required property int index
+                readonly property var w: root.win(modelData)
+                property string cls: ""
+                onWChanged: if (w) cls = w.cls
+                x: pad.fit.left + index * pad.fit.step
+                Behavior on x { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+                anchors.verticalCenter: parent.verticalCenter
+                width: pad.fit.side; height: width
+                source: cls ? root.iconFor(cls) : ""
+                sourceSize: Qt.size(48, 48)
+                asynchronous: true
+                mipmap: true
+                opacity: root.query !== "" && w && !root.hit(w) ? 0.3 : 1
+              }
+            }
+            Text {
+              visible: pad.fit.more > 0
+              x: pad.fit.left + pad.fit.icons * pad.fit.step
+              width: Style.space(24)
+              horizontalAlignment: Text.AlignHCenter
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "+" + Commons.I18n.formatNumber(pad.fit.more)
+              color: pad.ink
+              font { family: Style.font.family; pixelSize: Style.font.bodySmall; bold: true }
+            }
           }
           Repeater {
             model: 10
@@ -2653,7 +3092,7 @@ Item {
               readonly property bool hot: railBox.taking && railBox.aimed === n
               readonly property bool lit: root.spots.indexOf(n) !== -1
               readonly property color ink: hot || lit || (here && !own) ? Commons.Color.background : own ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 1 : 0.45)
-              x: index * (railBox.r.w + railBox.r.gap)
+              x: railBox.first + index * (railBox.r.w + railBox.r.gap)
               width: railBox.r.w; height: railBox.r.h
               opacity: root.snap !== null && root.desktop && root.desktop.elsewhere(n) ? 0.3 : 1
               Rectangle {
@@ -2733,7 +3172,7 @@ Item {
           readonly property var goal: root.asking || (root.bloom && (root.summoned || root.bloom.landing) ? root.bloom : root.summoned)
           readonly property bool busy: goal !== null
           readonly property bool asked: busy || root.query !== ""
-          readonly property bool found: root.wins.some(root.hit) || root.ids.some(root.meant)
+          readonly property bool found: root.found()
           x: panel.area.x + (panel.area.w - width) / 2
           y: panel.area.y + panel.area.h - height - 18
           width: Style.space(340)
@@ -2775,7 +3214,7 @@ Item {
             visible: root.query !== "" && !searchBox.busy
             anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
             textFormat: Text.PlainText
-            text: root.summon >= 0 ? "" : strings.t(parent.found ? "find.go" : "find.none")
+            text: root.summon >= 0 ? "" : strings.t(!parent.found ? "find.none" : root.selAway ? "find.scratchpad" : "find.go")
             color: Qt.alpha(Commons.Color.menu.text, 0.7)
             font { family: Style.font.family; pixelSize: Style.font.body }
           }

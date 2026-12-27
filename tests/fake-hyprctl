@@ -4,7 +4,7 @@
 const fs = require("fs"), file = process.env.FAKE_DESK, D = JSON.parse(fs.readFileSync(file, "utf8"))
 const args = process.argv.slice(2), out = v => console.log(typeof v === "string" ? v : JSON.stringify(v))
 const what = args.filter(a => a !== "-j")
-const special = w => "special:" + (w.special === true ? "scratchpad" : w.special)
+const special = w => "special:" + (w.special === true ? "scratchpad" : w.special) // true, or its name
 const spaces = () => {
   const l = new Map()
   for (const m of D.monitors) l.set(m.active, m.name)
@@ -26,9 +26,9 @@ function boxes(n, b, out) {
 }
 function tile() {
   D.trees = D.trees || {}
-  for (const ws of new Set([...Object.keys(D.trees), ...D.windows.map(w => String(w.ws))])) {
+  for (const ws of new Set([...Object.keys(D.trees), ...D.windows.map(w => w.special ? "pad" : String(w.ws))])) {
     let t = D.trees[ws] || null
-    const mine = D.windows.filter(w => String(w.ws) === ws && !w.floating)
+    const mine = D.windows.filter(w => (w.special ? "pad" : String(w.ws)) === ws && !w.floating)
     for (const l of leavesOf(t)) if (!mine.some(w => w.id === l.id)) t = without(t, l.id)
     for (const w of mine) if (!leavesOf(t).some(l => l.id === w.id)) {
       const on = leavesOf(t).at(-1), b = on && boxes(t, AREA, {})[on.id]
@@ -48,11 +48,12 @@ function start(line, ws) {
   const child = require("child_process").spawn("sleep", ["20"], { env: { PATH: process.env.PATH, [key.split("=")[0]]: key.split("=")[1] }, detached: true, stdio: "ignore" })
   child.unref()
   const url = /--app=https:\/\/([^/ ]+)(\S*)/.exec(run), id = "0xbbbb" + String(D.windows.length + 10) + D.ran.length
-  D.windows.push({ id, ws: (D.shy || []).includes(app) ? D.monitors.find(m => m.focused).active : ws, cls: url ? `chrome-${url[1]}_${(url[2] || "/").replace(/\//g, "_")}-Default` : /--app-id=(\S+)/.exec(run)?.[1] || app, title: app, pid: child.pid, floating: (D.floats || []).includes(app) })
+  const here = (D.shy || []).includes(app) ? D.monitors.find(m => m.focused).active : ws
+  D.windows.push({ id, ws: +here || 0, ...(+here ? {} : { special: true }), cls: url ? `chrome-${url[1]}_${(url[2] || "/").replace(/\//g, "_")}-Default` : /--app-id=(\S+)/.exec(run)?.[1] || app, title: app, pid: child.pid, floating: (D.floats || []).includes(app) })
 }
 if (D.dwindle) tile()
 if (what[0] === "instances") out(D.instances || [{ instance: "one" }])
-else if (what[0] === "monitors") out(D.monitors.map((m, id) => ({ id, name: m.name, focused: m.focused === true, activeWorkspace: { id: m.active, name: String(m.active) }, x: 0, y: 0, width: 1600, height: 1000, scale: 1, reserved: [0, 40, 0, 0] })))
+else if (what[0] === "monitors") out(D.monitors.map((m, id) => ({ id, name: m.name, focused: m.focused === true, activeWorkspace: { id: m.active, name: String(m.active) }, specialWorkspace: m.special ? { address: "special:" + m.special, name: "special:" + m.special } : { address: "", name: "" }, x: 0, y: 0, width: 1600, height: 1000, scale: 1, reserved: [0, 40, 0, 0] })))
 else if (what[0] === "workspaces") out([...spaces(), ...[...new Set(D.windows.filter(w => w.special).map(special))].map(name => ({ address: name, type: "special", name, monitor: "eDP-1", windows: 1 }))]) // it has no id
 else if (what[0] === "clients") out(D.windows.map((w, i) => ({
   address: w.id, mapped: true, workspace: w.special ? { address: special(w), type: "special", name: special(w) } : { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: w.size || [100, 900],
@@ -66,8 +67,8 @@ else if (what[0] === "dispatch") {
   if (D.dying && what[1].includes("HELD")) { D.windows = D.windows.filter(w => w.id !== D.dying); D.dying = null; fs.writeFileSync(file, JSON.stringify(D)); out("error: [string]:1: Window not found"); process.exit(1) }
   // Something else has the keyboard, for so many times.
   if (D.held > 0 && what[1].includes("HELD")) { D.held--; fs.writeFileSync(file, JSON.stringify(D)); out("error: HELD"); process.exit(1) }
-  const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)|p\.place, "(\w+)", "(\w+)", "(\w)"|window\.resize\(\{ x = (-?\d+), y = (-?\d+),( relative = true,)? window = "address:(0x\w+)"|window\.float\(\{ action = "(\w+)", window = "address:(0x\w+)"|window\.move\(\{ x = (-?\d+), y = (-?\d+), window = "address:(0x\w+)"|exec_cmd\("((?:\\.|[^"\\])*)", \{ workspace = "(\d+) silent" \}\)|focus\(\{ monitor = "([\w-]+)" \}\)|window\.close\(\{ window = "address:(0x\w+)" \}\)/g
-  for (const [, a, b, ws, id, space, monitor, go, put, onto, side, rx, ry, relative, sized, float, floated, mx, my, moved, line, room, screen, shut] of what[1].matchAll(step)) {
+  const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+|special:scratchpad)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)|p\.place, "(\w+)", "(\w+)", "(\w)"|window\.resize\(\{ x = (-?\d+), y = (-?\d+),( relative = true,)? window = "address:(0x\w+)"|window\.float\(\{ action = "(\w+)", window = "address:(0x\w+)"|window\.move\(\{ x = (-?\d+), y = (-?\d+), window = "address:(0x\w+)"|exec_cmd\("((?:\\.|[^"\\])*)", \{ workspace = "(\d+|special:scratchpad) silent" \}\)|focus\(\{ monitor = "([\w-]+)" \}\)|window\.close\(\{ window = "address:(0x\w+)" \}\)|~= (true|false) then hl\.dispatch\(hl\.dsp\.workspace\.toggle_special\("scratchpad"\)\)/g
+  for (const [, a, b, ws, id, space, monitor, go, put, onto, side, rx, ry, relative, sized, float, floated, mx, my, moved, line, room, screen, shut, up] of what[1].matchAll(step)) {
     if (D.deaf) continue
     if (a) {
       if (spaces().some(w => w.id === +b)) { out(`workspace ${b} exists`); process.exit(1) }
@@ -78,7 +79,8 @@ else if (what[0] === "dispatch") {
     } else if (ws) {
       const w = D.windows.find(w => w.id === id)
       if (!w) continue
-      for (const v of D.windows) if (v === w || (w.grouped || []).includes(v.id)) { if (!spaces().some(s => s.id === +ws)) D.homes[ws] = D.homes[v.ws]; v.ws = +ws }
+      const pad = ws === "special:scratchpad"
+      for (const v of D.windows) if (v === w || (w.grouped || []).includes(v.id)) { if (pad) { v.special = true; continue } delete v.special; if (!spaces().some(s => s.id === +ws)) D.homes[ws] = D.homes[v.ws]; v.ws = +ws }
     } else if (space) D.homes[space] = monitor
     else if (go) D.monitors.find(m => m.focused).active = +go
     else if (put) {
@@ -96,8 +98,9 @@ else if (what[0] === "dispatch") {
       }
     } else if (floated) D.windows.find(w => w.id === floated).floating = float === "set"
     else if (moved) D.windows.find(w => w.id === moved).at = [+mx, +my]
-    else if (line) start(line.replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(+n)), +room)
+    else if (line) start(line.replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(+n)), +room || room)
     else if (shut) D.windows = D.windows.filter(w => w.id !== shut || (D.stubborn || []).includes(w.cls))
+    else if (up) D.monitors.find(m => m.focused).special = up === "true" ? "scratchpad" : ""
     else if (screen) D.monitors.forEach(m => { m.focused = m.name === screen })
   }
   if (D.dwindle) tile()

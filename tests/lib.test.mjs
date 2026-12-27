@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed")
+const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed,capsule,rail,tray,slideTo,between")
 const N = load("Names.js", "clean,parse,write,set,room,remember,renumber,swap,stale,same,LONGEST,RECENT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
@@ -185,4 +185,35 @@ test("a saved workspace, small: where its windows are, and what they are called"
   assert.deepEqual([L.tiles({ layout: null }, 100, 60, 4), L.listed({})], [[], []])
   let deep = w("x"); for (let i = 0; i < 12; i++) deep = { split: "h", ratio: 0.5, a: w("y"), b: deep }
   for (const r of L.tiles({ layout: deep }, 100, 60, 3)) assert.ok(r.w >= 1 && r.h >= 1)
+})
+
+const SIZES = [[1100, 500], [400, 900], [1576, 981], [900, 600], [300, 200], [1576, 260], [180, 700], [781, 981], [1000, 700], [640, 480], [420, 981], [1200, 675]]
+const some = n => SIZES.slice(0, n).map(([w, h], i) => ({ id: "s" + i, w, h }))
+const SCREENS = [[1600, 1005, 1], [1920, 1050, 1], [1366, 740, 1], [3440, 1405, 1], [2560, 1410, 1.25], [1281, 777, 1], [900, 1500, 1]]
+test("scratchpad: the rail and the tray are in the middle to the pixel, whatever is in them", () => {
+  for (const [w, h, z] of SCREENS) for (let n = 0; n <= 12; n++) {
+    const a = { x: 0, y: 35, w, h }, unit = v => Math.max(1, Math.round(v * z)), s = L.capsule(n, unit), r = L.rail(a, s.w, unit), t = L.tray({ area: a, top: 90, wins: some(n), slide: 0, unit, none: 420 }), at = `${w}x${h} with ${n}`
+    assert.equal(s.icons + s.more, n, at); assert.ok(s.icons <= 4 && s.w <= unit(116) + 2, at)
+    assert.ok(Math.abs(r.sx + r.total / 2 - w / 2) <= (w % 2 ? .5 : 0), `rail ${at}: ${r.sx + r.total / 2}`); near(r.x + 10 * r.w + 9 * r.gap, r.sx + r.total, "it ends with the 10"); assert.ok(Number.isInteger(r.sx * 2) && r.line > r.sx + s.w && r.line < r.x)
+    assert.ok(Math.abs(t.x + t.w / 2 - w / 2) <= (w % 2 ? .5 : 0), `tray ${at}: ${t.x + t.w / 2}`); assert.ok(t.w <= t.most && t.most <= w * 0.84 + 1 && t.x >= 0, at)
+    const l = some(n).map(q => ({ ...q, ...t.cells[q.id] }))
+    l.forEach((c, i) => {
+      assert.ok(c.k <= 1 && c.h * c.k <= t.view.h + .5 && c.y >= t.view.y - .5 && c.y + c.h * c.k <= t.view.y + t.view.h + .5, `${at}: all of it, and never blown up`)
+      if (i) assert.ok(c.x >= l[i - 1].x + l[i - 1].w * l[i - 1].k + unit(12) - .01, `${at}: none over another`)
+    })
+    if (n && !t.max) near((l[0].left + l[n - 1].left + t.cells["s" + (n - 1)].w) / 2, t.x + t.w / 2, "what is in it is in the middle too")
+    if (t.max) assert.ok(Math.abs(t.cells["s" + (n - 1)].at + t.cells["s" + (n - 1)].w - t.view.w - t.max) <= 1, "to the last one, and no further")
+  }
+})
+test("scratchpad: more than fit are scrolled, each of them into sight", () => {
+  const unit = v => v, at = slide => L.tray({ area, top: 90, wins: some(12), slide, unit, none: 420 }), t = at(0), seen = (t, id) => { const c = t.cells[id], w = SIZES[+id.slice(1)][0] * c.k; return c.x >= t.view.x - .01 && c.x + w <= t.view.x + t.view.w + .01 }
+  assert.equal(t.w, t.most); assert.ok(t.max > 0 && seen(t, "s0") && !seen(t, "s11") && !t.cells.s11.seen)
+  for (let i = 0; i < 12; i++) for (const from of [0, t.max / 2, t.max]) { const to = L.slideTo(at(from), "s" + i, 44); assert.ok(to >= 0 && to <= t.max && seen(at(to), "s" + i), `s${i} from ${from}`) }
+  assert.equal(L.slideTo(t, "s0", 44), 0); assert.equal(L.slideTo(at(t.max), "s11", 44), t.max); assert.equal(L.slideTo(at(0), "nope", 44), 0)
+  assert.equal(L.tray({ area, top: 90, wins: some(1), slide: 300, unit, none: 420 }).slide, 0)
+})
+test("scratchpad: from S to the tray there is a way", () => {
+  const s = { x: 500, y: 40, w: 44, h: 32 }, t = { x: 679, y: 84, w: 242, h: 200 }
+  for (let i = 0; i <= 20; i++) assert.ok(L.between(s, t, 522 + (800 - 522) * i / 20, 56 + (120 - 56) * i / 20), "straight across")
+  for (const [x, y] of [[480, 56], [1000, 50], [522, 200], [800, 300]]) assert.ok(!L.between(s, t, x, y), `${x},${y}`)
 })

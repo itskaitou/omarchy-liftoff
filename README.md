@@ -43,11 +43,18 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | Two fingers sideways | go along a column at a time, with more workspaces than fit |
 | Double-click a title bar, or `F2` | name the workspace. Enter keeps it, Esc does not |
 | The bookmark on a title bar | save the workspace, to open it again another day |
+| **S**, before the numbers | your scratchpad. Point at it to see what is in it, and click a window to have it in front of you. Drag a window onto it to put it away, and out of it to have it back on a workspace |
 | Type | find a window, or a workspace by its name; Enter goes there. A saved one that is not open turns up too, and so do your sessions. Enter opens it: it takes its place among the others, its windows appear once they are all there, and you land on it. Esc meanwhile, and you stay where you are |
 | **Saved**, bottom right | what you have saved: your last session, your sessions, and single workspaces. Point at one to see what is in it, click it to open it |
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
+
+### Scratchpad
+
+What is in Omarchy's scratchpad (`Super + S`) lives at the top, in the **S** before the numbers, with the icons of its windows. Point at it and they come down, live like all the others; click it and they stay down until you click elsewhere. With more than fit, scroll sideways. It is there when it is empty too: take hold of a window and it lights up for you to drop it in.
+
+A click on a window in it opens the scratchpad over the workspace you are on, with that window in focus. Typing finds what is in there as well. The scratchpad never counts as a workspace: it has no number or name, and swapping and closing gaps go past it. Omarchy's console, on `Super + backtick`, is left out.
 
 ### Workspace names
 
@@ -74,7 +81,7 @@ Each is a small file in `~/.config/omarchy/liftoff/workspaces/` that you, or you
 
 ### Sessions
 
-A session is all your workspaces at once: names, windows, folders and layout.
+A session is all your workspaces at once: names, windows, folders and layout, and what is in the scratchpad.
 
 **After a restart**, open the overview on the empty desktop and click *Restore last session*. Everything takes its place again. Liftoff keeps your last session by itself while you work. *On login* in Preferences says what to do with it: **Ask** offers it, **Auto** brings it back by itself, **Off** does not keep it at all.
 
@@ -125,6 +132,7 @@ liftoff state                          # every workspace and window
 liftoff name 1 "Trading"               # shows in the overview at once
 liftoff focus trading
 liftoff move spotify 4                 # see it go, and land where you were
+liftoff move spotify scratchpad        # put away; `liftoff focus scratchpad` opens it
 liftoff swap 2 5                       # names go along
 liftoff compact                        # 1, 4, 7 become 1, 2, 3
 liftoff undo                           # the last swap, compact or apply

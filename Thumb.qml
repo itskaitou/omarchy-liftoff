@@ -18,6 +18,7 @@ Item {
   property bool lifted: false
   property bool live: false
   property real veil: 1 // 0 until it may be seen; it is drawn all the same, or there would be no picture
+  property bool kept: false // drawn even where nothing is to be seen of it, so that it is there at once
   readonly property bool ready: view.item ? view.item.ready === true : false
   // There is one to show: of now, or the last there was.
   readonly property bool pictured: ready || had
@@ -27,14 +28,14 @@ Item {
 
   function renew() { if (view.item && view.item.renew) view.item.renew() }
 
-  visible: r !== null && r.o > 0.004
+  visible: r !== null && (r.o > 0.004 || kept)
   x: r ? r.x : 0
   y: r ? r.y : 0
   width: r ? r.nw : 0
   height: r ? r.nh : 0
   scale: r ? r.k : 1
   transformOrigin: Item.TopLeft
-  opacity: r ? r.o * fade * quiet * Math.max(0.0015, veil) : 0
+  opacity: r ? Math.max(kept ? 0.0015 : 0, r.o * fade * quiet * Math.max(0.0015, veil)) : 0
 
   property real fade: dimmed ? 0.14 : 1
   Behavior on fade { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }

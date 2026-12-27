@@ -173,8 +173,10 @@ Item {
   }
 
   // The focused monitor's workspaces and windows. Window rects are relative to
-  // the area left over by the bar; hidden group tabs and special workspaces
-  // (the Quake console, the scratchpad) are left out.
+  // the area left over by the bar; hidden group tabs are left out. The scratchpad is no
+  // workspace with a number, so its windows are in a list of their own, wherever it was last
+  // open: it comes to the monitor in use. Other special workspaces, like the Quake console,
+  // are nobody's business here. Hyprland has a name for those, and since 0.57 no number.
   function snapshot() {
     var m = Hyprland.focusedMonitor
     if (!m || !m.activeWorkspace || !(m.scale > 0)) return null
@@ -182,21 +184,24 @@ Item {
     var w = (turned ? m.height : m.width) / m.scale, h = (turned ? m.width : m.height) / m.scale
     var r = !covered(m) && ipc.reserved || [0, 0, 0, 0] // fullscreen, there is no bar to leave alone
     var area = { x: r[0], y: r[1], w: w - r[0] - r[2], h: h - r[1] - r[3] }
-    var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = root.windows(), tabs = behind(all)
+    var cur = m.activeWorkspace.id, wins = [], tucked = [], ids = [cur], all = root.windows(), tabs = behind(all)
     for (var i = 0; i < all.length; i++) {
       var t = all[i], o = t.lastIpcObject, ws = o && o.workspace
-      if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id || (building && !building[plain(t.address)] && !filled[ws.id])) continue
+      var away = !!ws && ws.name === scratchpad
+      if (!o || !o.size || !ws || !(away || (ws.id > 0 && o.monitor === m.id)) || (building && !building[plain(t.address)] && !filled[ws.id])) continue
       if (o.hidden || tabs[plain(t.address)] || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
-      if (ids.indexOf(ws.id) === -1) ids.push(ws.id)
-      wins.push({
-        id: String(t.address), ws: ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
-        x: o.at[0] - m.x - area.x, y: o.at[1] - m.y - area.y, w: o.size[0], h: o.size[1],
+      if (!away && ids.indexOf(ws.id) === -1) ids.push(ws.id)
+      var on = away && Hyprland.monitors.values.filter(function(q) { return q.id === o.monitor })[0] || m
+      ;(away ? tucked : wins).push({
+        id: String(t.address), ws: away ? -1 : ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
+        x: o.at[0] - on.x - area.x, y: o.at[1] - on.y - area.y, w: o.size[0], h: o.size[1],
         floating: o.floating === true, full: o.fullscreen > 0, order: o.focusHistoryID === undefined ? 999 : o.focusHistoryID
       })
     }
     ids.sort(function(a, b) { return a - b })
-    return { monitor: m.name, at: { x: m.x, y: m.y }, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins }
+    return { monitor: m.name, at: { x: m.x, y: m.y }, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins, tucked: tucked, tuckedUp: tucked.length > 0 && !!ipc.specialWorkspace && ipc.specialWorkspace.name === scratchpad }
   }
+  readonly property string scratchpad: "special:scratchpad"
 
   // The tabs of groups that are not in front. Hyprland 0.57 no longer calls those hidden, so it is
   // the one that is to be seen, or on a workspace out of sight the last one used.
@@ -227,7 +232,7 @@ Item {
   // On an empty workspace no window has the keyboard, least of all a hidden one.
   function dropFocus() {
     Hyprland.dispatch("function() local p, w, a = hl.plugin and hl.plugin.liftoff, hl.get_active_window(), hl.get_active_workspace() "
-      + "if p and p.no_focus and w and w.workspace and a and w.workspace.id > 0 and w.workspace.id ~= a.id then p.no_focus() end end")
+      + "if p and p.no_focus and w and w.workspace and a and (w.workspace.id or 0) > 0 and w.workspace.id ~= a.id then p.no_focus() end end")
   }
   // Going somewhere here must not take the pointer along: it stays where it is.
   function still(what) {
@@ -237,9 +242,22 @@ Item {
       + "hl.config({ input = { mouse_refocus = mr }, cursor = { no_warps = no, warp_on_change_workspace = ws } }) "
       + "local now = hl.get_cursor_pos() if at and now and (math.abs(at.x - now.x) > 1 or math.abs(at.y - now.y) > 1) then hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y })) end end")
   }
+  // The scratchpad comes down, or goes away, on the monitor in use, if it has not already: Super + S goes
+  // back and forth, and this never does. It is not to be seen sliding in under the overview.
+  function scratchLua(up) {
+    return "function() local m = hl.get_active_monitor() local s = m and hl.get_active_special_workspace(m) local open = s ~= nil and s.name == \"" + scratchpad + "\" "
+      + "if open == " + up + " then return end "
+      + "if hl.get_config(\"animations.enabled\") then hl.config({ animations = { enabled = false } }) liftoff_calm = 0 end "
+      + "if liftoff_calm then liftoff_calm = liftoff_calm + 1 local n = liftoff_calm hl.timer(function() if liftoff_calm == n then "
+      + "liftoff_calm = nil hl.config({ animations = { enabled = true } }) end end, { timeout = 80, type = \"oneshot\" }) end "
+      + "hl.dispatch(hl.dsp.workspace.toggle_special(\"scratchpad\")) end"
+  }
+  function isTucked(id) { var t = toplevelFor(id), o = t && t.lastIpcObject; return !!o && !!o.workspace && o.workspace.name === scratchpad }
+  function hideScratchpad() { still([scratchLua(false)]) }
   function focusWindow(id) {
     var t = target(id)
     if (!t) return
+    if (isTucked(id)) { still([scratchLua(true), "hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"]); return }
     // Focus last: raising a window focuses whatever is under the pointer.
     still(["hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"])
   }
@@ -253,6 +271,7 @@ Item {
   }
   // Beside a certain tile there, if spot says which and on what side of it.
   function moveWindow(id, n, spot) {
+    if (n === -1 && target(id)) Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + scratchpad + "\", follow = false, " + target(id) + " })")
     var t = target(id), move = "hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })"
     if (!t || !(n > 0)) return
     if (!spot || !target(spot.onto)) { Hyprland.dispatch(move); return }
@@ -650,7 +669,7 @@ Item {
       }
       if (name === "urgent") root.hint(root.plain(event.data), false)
       if (name === "closewindow") { root.gone[root.plain(event.data)] = true; settle.restart() }
-      if (name === "configreloaded") { scrollSpeed.running = true; scrollWay.running = true }
+      if (name === "configreloaded") { scrollSpeed.running = true; scrollWay.running = true; dimming.running = true }
       if (name === "custom") { if (String(event.data).indexOf("liftoff ") === 0) root.hear(String(event.data).slice(8)); return }
       if (name === "liftoffswipe") {
         var p = String(event.data).split(",")
@@ -663,7 +682,7 @@ Item {
       if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffmove") { root.moveKey(Number(event.data) || 0); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
-      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|liftoffplaced|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
+      if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|activespecial|activespecialv2|liftoffplaced|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }
   Timer { id: rest; interval: 500; onTriggered: { root.sweep(); root.rested() } }
@@ -704,6 +723,15 @@ Item {
         try { var n = JSON.parse(text).float; if (n >= 0.1 && n <= 5) root.scrollFactor = n } catch (e) {}
       }
     }
+  }
+
+  // How dark it gets behind the scratchpad.
+  property real dim: 0
+  Process {
+    id: dimming
+    running: true
+    command: ["hyprctl", "-j", "getoption", "decoration:dim_special"]
+    stdout: StdioCollector { onStreamFinished: { try { var n = JSON.parse(text).float; if (n >= 0 && n <= 1) root.dim = n } catch (e) {} } }
   }
 
   // Which way up is, for fingers.

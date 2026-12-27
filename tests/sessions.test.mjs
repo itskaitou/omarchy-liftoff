@@ -68,3 +68,30 @@ test("sessions --json: what each of its workspaces looks like", () => {
   assert.deepEqual([split, ratio > 0.4 && ratio < 0.6], ["h", true]); for (const w of [a, b, s.spaces[1].layout]) assert.deepEqual(Object.keys(w), ["class", "title", "hint"])
   assert.deepEqual(s.spaces.map(w => w.floating), [[], []]); d.login("two"); assert.deepEqual(d.json(["sessions"]).last_session.spaces, s.spaces, "of the last session too")
 })
+
+const S = (id, cls = "foot", more = {}) => W(id, 0, cls, { special: true, ...more }), pad = d => d.now().windows.filter(w => w.special === true)
+test("scratchpad: a session has it, and it comes back there", () => {
+  const d = desk({ windows: [W("0xa1", 1), S("0xd1", "omacalc", { floating: true, at: [400, 280], size: [640, 480] }), S("0xd2", "foot"), S("0xd3", "foot"), { ...S("0xe1", "foot"), special: "qconsole" }] }, { 1: "Code" })
+  assert.match(d.ok(["session", "save", "Work"]), /1 workspace,[\s\S]*Scratchpad: /); const s = d.file("work")
+  assert.deepEqual(Object.keys(s), ["name", "slug", "version", "saved_at", "active_workspace", "workspaces", "scratchpad"]); assert.equal(s.workspaces.length, 1); assert.equal(s.scratchpad.layout.split, "h"); assert.deepEqual(s.scratchpad.floating.map(f => [f.kind, f.x, f.y, f.w, f.h]), [["app", 0.25, 0.25, 0.4, 0.5]], "without the Quake console")
+  assert.match(d.ok(["session", "show", "work"]), /\n  Scratchpad\n/); const l = d.json(["sessions"]).sessions[0]; assert.deepEqual([l.workspaces, l.windows, l.spaces.length, l.scratchpad.floating.length], [1, 4, 1, 1])
+  // All of it is there: nothing opens.
+  let r = d.json(["session", "open", "work", "-b"]); assert.deepEqual([r.action, r.scratchpad.action, d.now().windows.length], ["focused", "none", 5])
+  // One is gone: only that one.
+  d.set(q => { q.windows = q.windows.filter(w => w.id !== "0xd2") }); r = d.json(["session", "open", "work", "-b", "--dry-run"]); assert.deepEqual([r.scratchpad.action, r.scratchpad.windows.length], ["open", 1]); r = d.json(["session", "open", "work", "-b"]); assert.deepEqual([r.ok, r.action, r.scratchpad.action, r.scratchpad.windows.length, pad(d).length], [true, "opened", "opened", 1, 3])
+  // Nothing is left.
+  d.login("two"); r = d.json(["session", "open", "work"]); assert.deepEqual(spots(r), [["Code", 1, "opened"]]); assert.equal(r.scratchpad.windows.length, 3); assert.equal(d.on(1).length, 1); assert.equal(pad(d).length, 3); const c = pad(d).find(w => w.cls === "omacalc"); assert.deepEqual([c.floating, c.size], [true, [640, 480]]); assert.deepEqual(d.names(), { 1: "Code" }); assert.ok(!d.now().monitors[0].special, "it is not in your way")
+})
+test("scratchpad: --replace, one with nothing else, and one that cannot", () => {
+  const d = desk({ windows: [W("0xa1", 1, "omacalc"), S("0xd1", "omacalc")] }); d.put("work", WORK); assert.deepEqual(d.json(["session", "open", "work", "--replace", "--dry-run"]).closes.map(w => w.address), ["0xa1"], "a session without one leaves it alone"); d.ok(["session", "open", "work", "--replace", "-b"]); assert.deepEqual(pad(d).map(w => w.id), ["0xd1"])
+  d.put("pad", { name: "Pad", workspaces: [], scratchpad: { layout: { ...calc, exec: ["firefox"], class: "firefox", kind: "browser", app: "firefox" } } }); const r = d.json(["session", "open", "pad"]); assert.deepEqual([r.ok, r.workspace, r.scratchpad.action, pad(d).length], [true, null, "opened", 2]); assert.match(d.ok(["session", "open", "pad"]), /All of Pad is open already[\s\S]*all of it was there already/)
+  d.put("pad", { name: "Pad", workspaces: [], scratchpad: { floating: [{ ...calc, x: 0.1, y: 0.1, w: 0.3, h: 0.3 }] } }); d.ok(["session", "open", "pad", "--replace"]); assert.deepEqual(d.now().windows.map(w => [w.cls, w.special]), [["omacalc", true]]); assert.notEqual(pad(d)[0].id, "0xd1", "a new one in its place")
+  d.put("odd", { workspaces: [{ id: 2, layout: calc }], scratchpad: { layout: { exec: ["no-such-app"] } } }); const o = d.json(["session", "open", "odd", "-b"]); assert.deepEqual([o.ok, o.scratchpad.action], [true, "failed"]); assert.match(o.scratchpad.windows[0].note, /not installed/)
+  d.put("odd", { workspaces: [], scratchpad: { layout: { kind: "zzz" } } }); assert.match(d.run(["session", "show", "odd"]).err, /scratchpad\.layout\.kind is one of/)
+})
+test("scratchpad: autosave and restore after a login", () => {
+  const d = desk({ windows: [W("0xa1", 1), S("0xd1", "omacalc")] }, { 1: "Code" }); d.ok(["session", "autosave"]); assert.equal(d.last().current.scratchpad.layout.class, "omacalc"); assert.equal(d.json(["session", "autosave"]).saved, false)
+  d.login("two"); const r = d.json(["session", "restore"]); assert.deepEqual([spots(r), r.scratchpad.action, pad(d).length], [[["Code", 1, "opened"]], "opened", 1])
+  // Only the scratchpad was in use.
+  d.set(q => { q.windows = q.windows.filter(w => w.special) }); d.ok(["session", "autosave"]); d.login("three"); const s = d.json(["sessions"]).last_session; assert.deepEqual([s.workspaces, s.windows], [0, 1]); d.ok(["session", "restore"]); assert.equal(pad(d).length, 1)
+})

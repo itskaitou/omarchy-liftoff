@@ -15,6 +15,15 @@ For a single thing, just do it: `liftoff name 2 "Trading"`, `liftoff move <windo
 - Only add `--background` (or `--instant`) if they ask to have it done silently, or in the background.
 - `shown` in the JSON says whether they saw it. With something fullscreen in front they do not, and it is done all the same. If it was `shown` but `in_front` is false they chose to go elsewhere: leave them there.
 
+## The scratchpad
+
+Omarchy's scratchpad (`Super + S`) floats over any workspace. Its windows are in `windows[]` of `liftoff state --json` with `"workspace": "scratchpad"`, and `scratchpad` says how many there are and whether it is `open`.
+
+- `liftoff move <window> scratchpad` puts one away, `liftoff move <window> 3` takes it out again. In a plan for `apply` it is the same: `"workspace": "scratchpad"`. `undo` brings both back.
+- `liftoff focus scratchpad` opens it, `liftoff focus <window>` opens it on that window. Neither ever closes it.
+- It is not a workspace: `swap`, `compact`, `name` and `layouts` do not take it. When tidying, leave what is in it alone unless the user or their rules say otherwise.
+- Sessions bring its windows back into it.
+
 ## Saved workspaces
 
 - `liftoff open trading --background` starts all its apps in their places on a free workspace, and leaves the user where they are, in the chat with you. **Use `--background` unless they ask to be taken there** ("open trading", "switch to trading" and "take me to" mean go; "restore", "bring back" and "set up" mean stay). Then say which workspace it is on. Do this rather than starting apps one by one. `liftoff saved` lists what there is.
