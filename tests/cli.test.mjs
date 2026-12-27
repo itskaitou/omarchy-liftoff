@@ -156,7 +156,7 @@ test("apply: a dry run changes nothing, and says what the real one does", () => 
 function laid(...a) {
   const d = desk(...a), file = d.at("desk.json.oma")
   copyFileSync(here("fake-oma-use"), d.at("bin/oma-use")); chmodSync(d.at("bin/oma-use"), 0o755)
-  return Object.assign(d, { asked: () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map(l => JSON.parse(l)).map(q => ({ ...q, ws: q.args[q.args.indexOf("--workspace") + 1], spec: q.args.at(-1), first: q.args.includes("--append-rest") })) : [], forget: () => rmSync(file, { force: true }) })
+  return Object.assign(d, { asked: () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map(l => JSON.parse(l)).map(q => ({ ...q, ws: q.args[q.args.indexOf("--workspace") + 1], spec: q.args.at(-1), clean: q.args.includes("--no-restore") && !q.args.includes("--append-rest") })) : [], forget: () => rmSync(file, { force: true }) })
 }
 const nothing = d => { assert.equal(d.now().log.length, 0); assert.ok(!existsSync(d.at("state/omarchy/liftoff-undo.json"))) }
 test("oma-use: an agent is told whether it is there", () => {
@@ -168,8 +168,8 @@ test("oma-use: an agent is told whether it is there", () => {
 test("layouts: after the moves, all in one go, and names last", () => {
   const d = laid({ 5: "Media" }), p = JSON.stringify({ swaps: [[5, 3]], moves: [{ window: B, workspace: 3 }], layouts: { 3: `${B}:2 | ${C}/spotify` }, names: { 3: "Desk" } }), was = d.where()
   const dry = d.json(["apply", "--dry-run"], p); nothing(d); assert.deepEqual(d.where(), was); assert.equal(dry.dry_run, true)
-  assert.deepEqual(d.asked().map(q => [q.ws, q.spec, q.first]), [["3", `${B}:2 | ${C}/${D}`, true]], "read, by address, and that is all"); d.forget()
-  const r = d.json(["apply"], p), q = d.asked(); assert.deepEqual(q.map(q => q.first), [true, false]); assert.deepEqual(q[0].where, was); assert.deepEqual([q[1].where[B], q[1].where[C]], [3, 3], "the windows are there by then")
+  assert.deepEqual(d.asked().map(q => [q.ws, q.spec, q.clean]), [["9000", `${B}:2 | ${C}/${D}`, true]], "read, by address, for a workspace there is not, and that is all"); d.forget()
+  const r = d.json(["apply"], p), q = d.asked(); assert.equal(q.length, 1); assert.deepEqual(q[0].where, was, "all is worked out before anything moves"); assert.doesNotMatch(d.now().log.join(), /9000/)
   assert.deepEqual(r.layouts, [{ workspace: 3, layout: `${B}:2 | ${C}/${D}`, windows: [B, C, D], arranged: true }]); assert.equal(r.changed, true); assert.deepEqual(d.names(), { 3: "Desk" })
   const [first, then, ...more] = d.now().log; assert.equal(more.length, 0); assert.ok(first.includes("change_id") && then.includes("special:oma-arrange") && then.includes("no_warps = true"), "one step more, and the pointer stays")
   assert.match(d.ok(["undo"]), /How the tiles were split before is not kept/); assert.deepEqual(d.where(), was); assert.deepEqual(d.names(), { 5: "Media" })
@@ -202,7 +202,29 @@ test("layouts: when it does not work out after all, the rest is done and it says
   const p = JSON.stringify({ moves: [{ window: B, workspace: 5 }], layouts: { 5: "rest" }, names: { 5: "All" } })
   let d = laid({}, { held: 2 }); assert.equal(d.json(["apply"], p).layouts[0].arranged, true, "the keyboard was free again in time")
   d = laid({}, { held: 999 }); let l = d.json(["apply"], p).layouts[0]; assert.equal(l.arranged, false); assert.match(l.error, /has the keyboard/); assert.equal(d.where()[B], 5); assert.deepEqual(d.names(), { 5: "All" })
-  d = laid(); const r = d.run(["apply"], p, { FAKE_OMA: "later" }); assert.equal(r.code, 0); assert.match(r.out, /5 All is laid out: .*\(it was not: Window not found/); assert.deepEqual(d.names(), { 5: "All" })
+})
+test("layouts: a window that closes meanwhile makes room for the others", async () => {
+  const p = JSON.stringify({ moves: [{ window: B, workspace: 5 }], layouts: { 5: `${B}:2 | ${C}/${D}` } })
+  let d = laid({}, { dying: C }), l = d.json(["apply"], p).layouts[0]; assert.equal(l.arranged, true, l.error); assert.deepEqual(d.asked().map(q => q.spec), [`${B}:2 | ${C}/${D}`, `${B}:2 | rest/${D}`]); assert.ok(!d.now().log.at(-1).includes(C)); assert.equal(d.where()[D], 5)
+  d = laid(); await seenBy(d, SHOW, async o => { const r = await o.run(["apply"], p); assert.ok(r.ok, r.error); assert.deepEqual([r.ok, r.layouts[0].arranged, r.shown], [true, true, true]) }, { up: () => d.set(q => q.windows = q.windows.filter(w => w.id !== B)) }); assert.equal(d.asked().at(-1).spec, `rest:2 | ${C}/${D}`)
+  d = laid(); await seenBy(d, SHOW, async o => { const r = await o.run(["apply"], JSON.stringify({ layouts: { 7: E } })); assert.ok(r.ok, r.error); l = r.layouts[0]; assert.deepEqual([l.arranged, l.error], [false, "its windows have closed"]) }, { up: () => d.set(q => q.windows = q.windows.filter(w => w.id !== E)) })
+})
+test("layouts: of a group only the tab in front is a tile, also since Hyprland no longer calls the others hidden", () => {
+  const d = laid(), spec = l => { d.forget(); d.ok(["apply", "--dry-run"], JSON.stringify({ layouts: { 5: l } })); return d.asked()[0].spec }
+  d.set(q => { q.windows.push({ id: "0xaaaa07", ws: 5, cls: "calc", title: "Calc" }); q.windows[2].grouped = q.windows[3].grouped = [C, D] })
+  assert.equal(spec("rest"), `(${C}/0xaaaa07)`, "the last one used"); assert.equal(spec(`calc:2 | rest`), `0xaaaa07:2 | (${C})`); assert.equal(spec(`${D} | calc`), `${C} | 0xaaaa07`, "it stays the one in front")
+  d.set(q => q.windows[3].visible = true); assert.ok(spec("rest").includes(D) && !spec("rest").includes(C), "the one that is to be seen")
+  assert.match(d.run(["apply"], JSON.stringify({ layouts: { 5: `${C} | ${D} | calc` } })).err, /twice/)
+})
+test("layouts: what fills the screen does so again", () => { const d = laid(); d.set(q => q.windows[3].full = 2); d.ok(["apply"], JSON.stringify({ layouts: { 5: `${C} | ${D}` } })); assert.match(d.now().log.at(-1), /full\[a\] = .*fullscreen_state\(\{ internal = f\[1\]/) })
+test("undo: what a layout made a tile floats again, where it did", () => {
+  const d = laid(); d.set(q => Object.assign(q.windows[3], { floating: true, at: [300, 200], size: [620, 380], pinned: true })); d.ok(["apply"], JSON.stringify({ layouts: { 5: `${C} | ${D}` } })); d.set(q => { q.windows[3].floating = false; q.windows[3].at = [0, 0] })
+  assert.match(d.ok(["undo", "-n"]), /Song" floats again/); d.ok(["undo"]); const w = d.now().windows[3]; assert.deepEqual([w.floating, w.at, w.size], [true, [300, 200], [620, 380]]); assert.match(d.now().log.at(-1), /window\.pin/)
+  d.ok(["apply"], JSON.stringify({ layouts: { 5: `${C} | ${D}` } })); assert.equal(d.json(["undo"]).changed, false, "it floats already")
+})
+test("something in the scratchpad: it has no number since Hyprland 0.57, and is left alone", () => {
+  const d = laid({ 2: "Two" }); d.set(q => q.windows.push({ id: "0xaaaa08", special: true, cls: "foot", title: "Pad" })); const s = d.json(["state"]); assert.equal(s.windows.length, 6); assert.ok(s.workspaces.every(w => w.id > 0))
+  assert.equal(d.json(["apply"], JSON.stringify({ moves: [{ window: B, workspace: 5 }], layouts: { 5: "rest" } })).layouts[0].arranged, true); d.ok(["undo"]); d.ok(["compact"]); assert.match(d.run(["move", "Pad", "1"]).err, /No window/)
 })
 test("undo: windows that closed or came since are no trouble, nor is another session", () => {
   const d = desk({ 2: "Old" }); d.ok(["apply"], JSON.stringify({ moves: [{ window: B, workspace: 1 }, { window: E, workspace: 1 }] }))
@@ -307,6 +329,23 @@ test("layouts are shown, on their own too, and the overview is told to let go of
     const b = await o.run(["apply", "-b"], JSON.stringify({ layouts: { 5: "rest" } })); assert.deepEqual([b.shown, b.layouts[0].arranged, o.heard.length], [false, true, 0])
   })
 })
+test("arranging much: it hears all of it, however much Hyprland has to say meanwhile", async () => {
+  const d = laid(), dir = d.at("run/hypr/one"); mkdirSync(dir, { recursive: true }); const all = []
+  // As Hyprland does: whoever does not read what is said is cut off once there is no more room for it.
+  let cut = 0; const server = createServer(s => { all.push(s); s.on("error", () => {}) }); await new Promise(r => server.listen(join(dir, ".socket2.sock"), r))
+  const say = l => all.forEach(s => { if (s.writableLength > 300000) { cut++; s.destroy() } else s.write(l + "\n") })
+  let seen = 0; const timer = setInterval(() => {
+    let log; try { log = d.now().log } catch { return }
+    for (; seen < log.length; seen++) {
+      const m = /^hl\.dsp\.event\("liftoff (.*)"\)$/.exec(log[seen]), e = m && JSON.parse(m[1].replace(/\\(\d{3})/g, (_, n) => String.fromCharCode(+n)))
+      if (!e) for (let i = 0; i < 40; i++) setTimeout(() => say(("movewindowv2>>aaaa01,5,5 " + "x".repeat(400) + "\n").repeat(200)), i)
+      else for (const is of { arrange: ["coming", "up"], ready: ["here"] }[e.do] || []) say(`custom>>liftoff ${JSON.stringify({ re: e.token, is })}`)
+      if (e?.do === "ready") setTimeout(() => say(`custom>>liftoff ${JSON.stringify({ re: e.token, is: "landed" })}`), 400)
+    }
+  }, 4)
+  const r = await new Promise(r => { const p = spawn(cli, ["apply", "--json"], { env: d.env }); let out = ""; p.stdout.on("data", x => out += x); p.on("exit", () => r(JSON.parse(out))); p.stdin.end(JSON.stringify({ moves: [{ window: B, workspace: 5 }], layouts: { 5: "rest" } })) })
+  clearInterval(timer); all.forEach(s => s.destroy()); server.close(); assert.deepEqual([cut, r.shown, r.in_front], [0, true, true])
+})
 test("arranging is not shown when told so, when nothing changes, or out of sight", async () => {
   const d = desk({ 1: "One" }), p = JSON.stringify({ moves: [{ window: B, workspace: 5 }] })
   await seenBy(d, SHOW, async o => {
@@ -330,7 +369,15 @@ test("landing when your window closed meanwhile: where you were, or on what was 
   assert.deepEqual(await go({ moves: [{ window: B, workspace: 5 }] }, shut(A)), ["ready", 5, ""])
   assert.deepEqual(await go({ moves: [{ window: B, workspace: 1 }] }, shut(A)), ["ready", 1, ""])
 })
+test("landing when the last window used of all is somewhere else: in the last one used here", async () => {
+  const d = desk(); d.set(q => q.windows.forEach((w, i) => w.order = { [A]: 1, [E]: 0 }[w.id] ?? (i === 1 ? -1 : i + 2)))
+  await seenBy(d, SHOW, async o => { await o.run(["apply"], JSON.stringify({ moves: [{ window: A, workspace: 5 }] })); const e = o.heard.at(-1); assert.deepEqual([e.do, e.ws, e.first], ["ready", 5, A]) })
+})
 test("toggle", () => { const d = desk(); d.ok(["toggle"]); assert.deepEqual(d.now().log, ['hl.dsp.global("liftoff:toggle")']) })
+test("stopped right after the moves: the names went along with them, and undo takes both back", () => {
+  const d = desk({ 1: "One", 2: "Two", 5: "Five" }), was = d.where(); d.set(q => q.fatal = true); d.run(["swap", "1", "2"]); assert.deepEqual(d.names(), { 1: "Two", 2: "One", 5: "Five" })
+  d.set(q => q.fatal = false); d.ok(["undo"]); assert.deepEqual([d.names(), d.where()], [{ 1: "One", 2: "Two", 5: "Five" }, was])
+})
 test("many at once: no name is lost", async () => {
   const d = desk()
   await Promise.all([1, 2, 5, 7, 11].map(n => new Promise(r => spawn(cli, ["name", String(n), "N" + n], { env: d.env }).on("exit", r))))

@@ -184,6 +184,7 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 - `Super + W` and `Super + Shift +` a number are whatever keys do that for you. In the overview they need the Hyprland plugin.
 - Dropping a window on a certain side of a tile is for the dwindle layout, and needs the Hyprland plugin. Without it the window goes wherever Hyprland puts it.
 - `Super` + drag works too, the way it does on the desktop. That also needs the Hyprland plugin.
+- Without the Hyprland plugin, a window that closes by itself at the wrong moment while the overview is up can take the shell down with it, because of a fault in Hyprland. The plugin mends that.
 - It opens on the screen in use and shows that screen's workspaces.
 - Tested on Hyprland 0.57.2.
 

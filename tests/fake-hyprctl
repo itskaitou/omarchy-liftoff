@@ -53,15 +53,17 @@ function start(line, ws) {
 if (D.dwindle) tile()
 if (what[0] === "instances") out(D.instances || [{ instance: "one" }])
 else if (what[0] === "monitors") out(D.monitors.map((m, id) => ({ id, name: m.name, focused: m.focused === true, activeWorkspace: { id: m.active, name: String(m.active) }, x: 0, y: 0, width: 1600, height: 1000, scale: 1, reserved: [0, 40, 0, 0] })))
-else if (what[0] === "workspaces") out([...spaces(), ...[...new Set(D.windows.filter(w => w.special).map(special))].map(name => ({ address: name, type: "special", name, monitor: "eDP-1", windows: 1 }))])
+else if (what[0] === "workspaces") out([...spaces(), ...[...new Set(D.windows.filter(w => w.special).map(special))].map(name => ({ address: name, type: "special", name, monitor: "eDP-1", windows: 1 }))]) // it has no id
 else if (what[0] === "clients") out(D.windows.map((w, i) => ({
   address: w.id, mapped: true, workspace: w.special ? { address: special(w), type: "special", name: special(w) } : { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: w.size || [100, 900],
-  floating: w.floating === true, hidden: w.hidden === true, fullscreen: w.full || 0, focusHistoryID: i, pid: w.pid || 999999 + i, grouped: w.grouped || []
+  floating: w.floating === true, hidden: w.hidden === true, visible: w.visible === true, pinned: w.pinned === true, fullscreen: w.full || 0, focusHistoryID: w.order === undefined ? i : w.order, pid: w.pid || 999999 + i, grouped: w.grouped || []
 })))
 else if (what[0] === "getoption") out({ option: what[1], str: D.layout || "dwindle", set: true })
 else if (what[0] === "plugin") out(D.dwindle ? "Plugin liftoff by someone" : "no plugins loaded")
 else if (what[0] === "dispatch") {
   D.log.push(what[1])
+  // One that closes just as a layout gets to it.
+  if (D.dying && what[1].includes("HELD")) { D.windows = D.windows.filter(w => w.id !== D.dying); D.dying = null; fs.writeFileSync(file, JSON.stringify(D)); out("error: [string]:1: Window not found"); process.exit(1) }
   // Something else has the keyboard, for so many times.
   if (D.held > 0 && what[1].includes("HELD")) { D.held--; fs.writeFileSync(file, JSON.stringify(D)); out("error: HELD"); process.exit(1) }
   const step = /change_id\(\{ workspace = "(\d+)", id = (\d+) \}\)|window\.move\(\{ workspace = "(\d+)", follow = false, window = "address:(0x\w+)" \}\)|workspace\.move\(\{ workspace = "(\d+)", monitor = "([\w-]+)" \}\)|dsp\.focus\(\{ workspace = "(\d+)" \}\)|p\.place, "(\w+)", "(\w+)", "(\w)"|window\.resize\(\{ x = (-?\d+), y = (-?\d+),( relative = true,)? window = "address:(0x\w+)"|window\.float\(\{ action = "(\w+)", window = "address:(0x\w+)"|window\.move\(\{ x = (-?\d+), y = (-?\d+), window = "address:(0x\w+)"|exec_cmd\("((?:\\.|[^"\\])*)", \{ workspace = "(\d+) silent" \}\)|focus\(\{ monitor = "([\w-]+)" \}\)|window\.close\(\{ window = "address:(0x\w+)" \}\)/g
@@ -75,6 +77,7 @@ else if (what[0] === "dispatch") {
       if (D.trees) { D.trees[b] = D.trees[a]; delete D.trees[a] }
     } else if (ws) {
       const w = D.windows.find(w => w.id === id)
+      if (!w) continue
       for (const v of D.windows) if (v === w || (w.grouped || []).includes(v.id)) { if (!spaces().some(s => s.id === +ws)) D.homes[ws] = D.homes[v.ws]; v.ws = +ws }
     } else if (space) D.homes[space] = monitor
     else if (go) D.monitors.find(m => m.focused).active = +go
@@ -99,5 +102,8 @@ else if (what[0] === "dispatch") {
   }
   if (D.dwindle) tile()
   fs.writeFileSync(file, JSON.stringify(D))
+  const files = /os\.rename\("(.*?)", "(.*?)"\)/.exec(what[1])
+  if (files) fs.renameSync(files[1], files[2])
+  if (D.fatal) process.kill(process.ppid, "SIGKILL") // whoever asked is stopped right after
   out("ok")
 } else { out("unknown request"); process.exit(1) }

@@ -19,6 +19,11 @@ Item {
   property bool live: false
   property real veil: 1 // 0 until it may be seen; it is drawn all the same, or there would be no picture
   readonly property bool ready: view.item ? view.item.ready === true : false
+  // There is one to show: of now, or the last there was.
+  readonly property bool pictured: ready || had
+  property bool had: false
+  onReadyChanged: if (ready) had = true
+  onWindowIdChanged: had = ready
 
   function renew() { if (view.item && view.item.renew) view.item.renew() }
 
@@ -64,10 +69,17 @@ Item {
           item.windowId = Qt.binding(function() { return root.windowId })
           if (item.live !== undefined) item.live = Qt.binding(function() { return root.live })
         }
+      }
+      // Hyprland gives no picture of a window that is changing size, and with that the one there was is gone too.
+      // The last one stays here until there is another.
+      ShaderEffectSource {
+        anchors.fill: parent
+        sourceItem: view
+        hideSource: true
+        live: !view.item || view.item.shows !== false
         // Shrunk to a quarter, text needs mipmaps or it shimmers.
-        layer.enabled: true
-        layer.smooth: true
-        layer.mipmap: true
+        smooth: true
+        mipmap: true
       }
     }
   }

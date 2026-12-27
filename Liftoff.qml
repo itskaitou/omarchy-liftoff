@@ -428,6 +428,7 @@ Item {
   property var arranging: null
   readonly property bool holding: arranging !== null && arranging.hold
   property var flying: ({})    // windows on their way to another workspace
+  property var coming: ({})    // windows new here, from another monitor, of which there is no picture yet
   property var ghosts: ({})    // workspaces that are no more, on their way out: number -> where to
   readonly property var ghostly: Object.keys(ghosts).map(Number).filter(function(n) { return ids.indexOf(n) === -1 })
   readonly property int glidePace: 13
@@ -527,6 +528,9 @@ Item {
       ghosts = gone
       wins.forEach(function(w) { if (at[w.id] && at[w.id] !== w.ws) fly[w.id] = true })
       flying = fly
+      var fresh = {}
+      wins.forEach(function(w) { if (!at[w.id]) fresh[w.id] = true })
+      coming = Object.assign({}, coming, fresh)
       if (mine) bloomed({ grown: true, all: bloom.all.filter(function(m) { return ids.indexOf(m.ws) !== -1 }) })
       var out = place(p)
       ids.forEach(function(n) { if (!had.some(function(o) { return now(o) === n })) from["p" + n] = shrunk(out["p" + n]) })
@@ -622,11 +626,14 @@ Item {
     if (w) s.ws = w.ws // should it have gone on meanwhile
     if (ids.indexOf(s.ws) === -1) { // on another monitor after all
       bloom = null
+      summoned = null
       sent = {}
       leave()
       if (s.arranged && s.first) desktop.focusWindow(s.first)
       else desktop.focusWorkspace(s.ws)
-      desktop.answer(s.token, "landed")
+      // As the overview lets go of the keyboard, Hyprland gives it to a window on this monitor again.
+      if (s.arranged && s.first) chosen = { id: s.first, until: Date.now() + 900, tries: 0 }
+      far = { token: s.token, ws: s.ws, first: s.arranged ? s.first : "" }
     } else {
       bloomed({ landing: true })
       jump(s.ws, win(s.first) ? s.first : favourite(s.ws), 25)
@@ -634,7 +641,14 @@ Item {
       if (chosen) chosen.until = Date.now() + 350
     }
   }
+  property var far: null // where to, on another monitor
   function down() {
+    if (far) {
+      var f = far
+      far = null
+      if (target === 0) { if (f.first) desktop.focusWindow(f.first); else desktop.focusWorkspace(f.ws) }
+      desktop.answer(f.token, target === 0 ? "landed" : "stayed")
+    }
     if (!bloom || !bloom.landing) return
     var token = bloom.token
     bloom = null
@@ -1076,7 +1090,7 @@ Item {
     // Only what is in front of you has to be of this very moment.
     for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && t.w.ws === cur) t.renew() }
     desktop.refresh()
-    revealLate.restart()
+    revealLate.again = false; revealLate.restart()
     compose()
     tick.start()
     maybeReveal()
@@ -1102,7 +1116,7 @@ Item {
     // Down before it had begun: then it is done without us.
     if (arranging && !arranging.hold) desktop.answer(arranging.token, "stayed")
     if (arranging) giveUp(arranging.token)
-    ghosts = {}; flying = {}
+    ghosts = {}; flying = {}; coming = {}
     if (desktop && desktop.keeping) desktop.keeping = desktop.stopped = false
     flung = null; stays = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null
     held = null; dropped = null; cardShut()
@@ -1250,14 +1264,30 @@ Item {
   // desktop never flashes; but never for long.
   function maybeReveal() {
     if (!shown || revealed) return
-    var l = on(cur)
-    for (var i = 0; i < thumbs.count; i++) {
-      var t = thumbs.itemAt(i)
-      if (t && !t.ready && l.some(function(w) { return w.id === t.windowId })) return
-    }
-    if (thumbs.count >= l.length && backdrop.status !== Image.Loading) revealed = true
+    if (thumbs.count >= on(cur).length && !unseen(on(cur)).length && backdrop.status !== Image.Loading) revealed = true
   }
-  Timer { id: revealLate; interval: 150; onTriggered: { if (!root.revealed) root.mark("gave up waiting, wallpaper " + backdrop.status); root.revealed = root.shown } }
+  // Those of these windows of which there is no picture, or not even an old one.
+  function unseen(l, ever) {
+    var ids = []
+    for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && !(ever ? t.pictured : t.ready) && l.some(function(w) { return w.id === t.windowId })) ids.push(t.windowId) }
+    return ids
+  }
+  // There is none while a window changes size, as one does when the one beside it has just closed. That takes a
+  // moment longer. What never had one then comes in once it does, rather than be a blank card.
+  Timer {
+    id: revealLate
+    property bool again: false
+    interval: again ? 250 : 150
+    onTriggered: {
+      if (root.revealed || !root.shown) return
+      if (!again && root.unseen(root.on(root.cur)).some(function(id) { return root.desktop.toplevelFor(id) !== null })) { again = true; restart(); return }
+      root.mark("gave up waiting, wallpaper " + backdrop.status)
+      var c = Object.assign({}, root.coming)
+      root.unseen(root.wins, true).forEach(function(id) { c[id] = true })
+      root.coming = c
+      root.revealed = true
+    }
+  }
   onOpenedChanged: if (opened) Qt.callLater(function() { scene.forceActiveFocus() })
 
   // ---- the swipe
@@ -2116,7 +2146,10 @@ Item {
             readonly property bool carried: w !== null && root.carrying(w.ws)
             pressed: root.pressed === modelData
             quiet: w !== null && root.lit(w.ws) ? 1 : root.quiet
-            veil: w !== null ? root.veil(w.ws) : 1
+            veil: (w !== null ? root.veil(w.ws) : 1) * come
+            // Never an empty tile: it is there as soon as its picture is.
+            property real come: root.coming[modelData] ? 0 : 1
+            Behavior on come { enabled: come === 0; NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
             live: root.shown && root.revealed && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
@@ -2126,7 +2159,10 @@ Item {
             line: lifted || flies || (root.p < 0.02 && w && w.ws === root.cur && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
               ? Commons.Color.accent : Qt.rgba(0.35, 0.35, 0.35, 0.67)
             z: lifted ? 800 : flies ? 331 + (w && w.floating ? 4 : 0) + (w ? Math.max(0, 4 - w.order) : 0) : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
-            onReadyChanged: root.maybeReveal()
+            onReadyChanged: {
+              root.maybeReveal()
+              if (ready && root.coming[modelData]) { var c = Object.assign({}, root.coming); delete c[modelData]; root.coming = c }
+            }
           }
         }
 
@@ -2448,7 +2484,7 @@ Item {
             selected: root.ring && root.summon < 0 && root.sel === modelData
             room: Math.max(0, Math.round(b.w - (below ? 0 : 10)))
             visible: opacity > 0 && room >= 60
-            opacity: root.labels * b.o * (w !== null && root.lit(w.ws) ? 1 : root.quiet) * (w !== null ? root.veil(w.ws) : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
+            opacity: root.labels * b.o * (w !== null && root.lit(w.ws) ? 1 : root.quiet) * (w !== null ? root.coming[modelData] ? 0 : root.veil(w.ws) : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
             x: Math.round(b.x + (b.w - width) / 2)
             y: Math.round(below ? b.y + b.h + 6 : b.y + b.h - height - 6)
           }

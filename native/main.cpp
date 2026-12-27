@@ -28,6 +28,8 @@ extern "C" {
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
+#include <hyprland/src/protocols/ForeignToplevelWlr.hpp>
+#include <hyprland/src/protocols/ToplevelExport.hpp>
 
 #include "Hotkey.hpp"
 #include "Swipe.hpp"
@@ -35,7 +37,9 @@ extern "C" {
 static HANDLE              g_handle = nullptr;
 static CSwipe              g_swipe;
 static uint32_t            g_boundFingers = 0; // 0 while no gesture of ours is registered
-static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey, g_onButton;
+static void mendCaptures();
+
+static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey, g_onButton, g_onClose;
 static CBox                g_area;          // where the overview is, set while it is open
 static uint32_t            g_heldButtons = 0; // Super + button presses we kept, as bits
 static std::optional<uint32_t> g_heldKey; // a key press we kept, so its release is ours too
@@ -152,6 +156,7 @@ static int luaBind(lua_State* L) {
 static int luaSetOpen(lua_State* L) {
     g_area = CBox{luaL_optnumber(L, 2, 0), luaL_optnumber(L, 3, 0), luaL_optnumber(L, 4, 0), luaL_optnumber(L, 5, 0)};
     g_swipe.setOpen(lua_toboolean(L, 1), now());
+    mendCaptures();
     // Says that place() is there, and whether a split may go either way whatever
     // the shape of the tile. Without preserve_split Hyprland picks that itself.
     if (lua_toboolean(L, 1)) {
@@ -160,6 +165,47 @@ static int luaSetOpen(lua_State* L) {
         post("liftoffplaces", *PRESERVE || *SMART ? "any" : "long");
     }
     return 0;
+}
+
+// Pictures of a window that has just gone. Whoever asks for one cannot know yet that it has, and Hyprland 0.57
+// then forgets to make the frame it was asked for: the next word about that frame is about something that is not
+// there, for which the whole shell is thrown out, bar and all. A terminal that ends by itself while the overview is
+// up was enough. So here there is a frame, and it says that it failed, as it should.
+using CExports = CHyprlandToplevelExportManagerV1;
+using CExport  = CHyprlandToplevelExportFrameV1;
+struct SMended {
+    WP<CExports>                                                   manager;
+    decltype(CExports::requests.captureToplevelWithWlrToplevelHandle) theirs;
+};
+static std::vector<SMended>     g_mended;
+static std::vector<SP<CExport>> g_failed;
+
+static void mendCaptures() {
+    std::erase_if(g_mended, [](const auto& m) { return m.manager.expired(); });
+    if (!PROTO::toplevelExport || !PROTO::foreignToplevelWlr)
+        return;
+    for (const auto& client : PROTO::toplevelExport->m_clients) {
+        if (!client || !client->good() || std::ranges::any_of(g_mended, [&](const auto& m) { return m.manager == client->m_resource; }))
+            continue;
+        auto& capture = client->m_resource->requests.captureToplevelWithWlrToplevelHandle;
+        g_mended.push_back({client->m_resource, capture});
+        capture = [theirs = capture](CExports* manager, uint32_t id, int32_t cursor, wl_resource* handle) {
+            if (PROTO::foreignToplevelWlr->windowFromHandleResource(handle)) {
+                theirs(manager, id, cursor, handle);
+                return;
+            }
+            const auto frame = makeShared<CExport>(manager->client(), manager->version(), id);
+            if (!frame->resource()) {
+                manager->noMemory();
+                return;
+            }
+            const auto done = [](CExport* frame) { std::erase_if(g_failed, [&](const auto& f) { return f.get() == frame; }); };
+            frame->setOnDestroy(done);
+            frame->setDestroy(done);
+            g_failed.push_back(frame);
+            frame->sendFailed();
+        };
+    }
 }
 
 static PHLWINDOW windowAt(const char* address) {
@@ -236,6 +282,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         !HyprlandAPI::addLuaFunction(handle, "liftoff", "rest", luaRest))
         throw std::runtime_error("[liftoff] could not register its Lua functions");
 
+    // Also of a shell that came later: before the first window goes that it could ask for.
+    mendCaptures();
+    g_onClose = Event::bus()->m_events.window.close.listen([](PHLWINDOW) { mendCaptures(); });
+
     auto& swipe = Event::bus()->m_events.gesture.swipe;
 
     g_onBegin = swipe.begin.listen([](const IPointer::SSwipeBeginEvent& e, Event::SCallbackInfo& info) {
@@ -310,6 +360,13 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_onEnd.reset();
     g_onKey.reset();
     g_onButton.reset();
+    g_onClose.reset();
+    for (const auto& m : g_mended) {
+        if (const auto manager = m.manager.lock())
+            manager->requests.captureToplevelWithWlrToplevelHandle = m.theirs;
+    }
+    g_mended.clear();
+    g_failed.clear();
     // Its code goes away with this library, so it cannot stay registered.
     unbind();
 }

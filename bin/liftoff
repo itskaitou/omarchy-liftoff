@@ -12,6 +12,7 @@ import difflib
 import fcntl
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -21,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -229,7 +231,8 @@ Layouts say how the tiles of a workspace are laid out. They need oma-use:
   0xA:2 | 0xB/0xC    columns: A on two thirds, B above C on the rest
   (0xA | 0xB) / 0xC  A and B side by side, C below both
   0xA | rest         A, and all others there in a stack
-`liftoff undo` brings windows back to their workspaces, not to how the tiles were split.
+`liftoff undo` brings windows back to their workspaces, and floating ones to where they were, but not to
+how the tiles were split. Windows that share a place as tabs are one tile: name one of them, or `rest`.
 
 With something fullscreen in front the overview stays away. JSON: changed, swaps[], moves[],
 layouts[] (arranged is false, with error, if one could not be), names[], shown (the overview
@@ -445,7 +448,7 @@ def ask(what):
         said = json.loads(out)
     except ValueError:
         raise Oops("Hyprland did not answer: " + (out.splitlines() or ["nothing"])[0]) from None
-    # Special workspaces (scratchpad, minimized, qconsole) omit "id" on Hyprland 0.57+.
+    # A special workspace, like the scratchpad, had a number below 0. Since Hyprland 0.57 it has none.
     if what in ("clients", "workspaces"):
         for w in said:
             (w["workspace"] if what == "clients" else w).setdefault("id", -1)
@@ -502,6 +505,12 @@ def place_lua(window, beside, side):
             "if off then hl.config({ dwindle = { use_active_for_splits = false } }) end end ")
 
 
+def used(c):
+    """How long ago a window had the keyboard, in windows. One that never had it is -1 to Hyprland."""
+    n = c.get("focusHistoryID", -1)
+    return n if n >= 0 else 9999
+
+
 class Desk:
     """What is where, right now."""
 
@@ -520,6 +529,14 @@ class Desk:
 
     def look(self):
         self.windows = {c["address"]: c for c in ask("clients") if c.get("mapped", True) and c["workspace"]["id"] > 0}
+        # Of a group only one tab is to be seen: the one that is, or else the last one used. Hyprland 0.57 no
+        # longer calls the others hidden.
+        for a, c in self.windows.items():
+            tabs = [self.windows[t] for t in c.get("grouped", []) if t in self.windows]
+            if len(tabs) > 1 and not any(t.get("hidden") for t in tabs):
+                front = min(tabs, key=lambda t: (not t.get("visible"), used(t)))
+                for t in tabs:
+                    t["hidden"] = t is not front
         return {a: c["workspace"]["id"] for a, c in self.windows.items()}
 
     def owner(self, n):
@@ -621,8 +638,8 @@ def recent_names():
     return [n for n in r if isinstance(n, str)] if isinstance(r, list) else []
 
 
-def write_names(desk, names):
-    write(NAMES, {"version": 1, "session": desk.session, "names": {str(n): names[n] for n in sorted(names)}, "recent": recent_names()})
+def write_names(desk, names, to=NAMES):
+    write(to, {"version": 1, "session": desk.session, "names": {str(n): names[n] for n in sorted(names)}, "recent": recent_names()})
 
 
 @contextlib.contextmanager
@@ -652,17 +669,18 @@ def in_layout(spec, each):
     return WORDS.sub(one, spec)
 
 
-def steps(ws, spec, *more):
+def steps(ws, spec, nowhere):
     """What oma-use would have Hyprland do for this layout. It only plans here: by itself it goes to the workspace,
-    and from under the overview it cannot. See lay_lua()."""
+    and from under the overview it cannot. See lay_lua(). It plans for a workspace there is not, so that what is on
+    this one now does not matter: it takes the tabs of a group for tiles that were left out."""
     try:
-        r = subprocess.run([oma_use() or "oma-use", "arrange", "--workspace", str(ws), "--no-restore", "--dry-run", "--json", *more, "--", spec], capture_output=True, text=True, timeout=10)
+        r = subprocess.run([oma_use() or "oma-use", "arrange", "--workspace", str(nowhere), "--no-restore", "--dry-run", "--json", "--", spec], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Oops(f"oma-use did not answer: {getattr(e, 'strerror', None) or 'it took too long'}") from None
     with contextlib.suppress(ValueError, AttributeError):
         ops = json.loads(r.stdout).get("ops") if r.returncode == 0 else None
         if isinstance(ops, list) and ops and all(isinstance(s, str) for s in ops):
-            return ops
+            return [s.replace(f'workspace = "{nowhere}"', f'workspace = "{ws}"') for s in ops]
     why = re.sub(r"^oma-use arrange: ", "", r.stderr.strip())
     raise Oops(why.splitlines()[-1] if why else "this oma-use does not say what it would do, a newer one may")
 
@@ -686,10 +704,11 @@ def lay_lua(ws, monitor, windows, ops):
     way of that: then it is HELD, and nothing has happened. (A lock screen is no layer, and shows once we try.)"""
     home = f'do local w = hl.get_workspace("{ws}") if w and w.monitor and w.monitor.name ~= "{monitor}" then hl.dispatch(hl.dsp.workspace.move({{ workspace = "{ws}", monitor = "{monitor}" }})) end end '
     return ("for _, l in ipairs(hl.get_layers()) do if l.mapped and l.keyboard_interactivity == 1 then error('HELD', 0) end end "
-            "local mine, on, was = hl.get_active_window(), hl.get_active_monitor(), {} "
+            "local mine, on, was, full = hl.get_active_window(), hl.get_active_monitor(), {}, {} "
             "for _, m in ipairs(hl.get_monitors()) do local w = hl.get_active_workspace(m) if w then was[#was + 1] = { m.name, w.id } end end "
             "local function op(d) local r = hl.dispatch(d) if type(r) == 'table' and r.ok == false then error(tostring(r.error), 0) end end "
             "local all = { " + ", ".join(f'"{w}"' for w in windows) + " } "
+            "for _, a in ipairs(all) do local w = hl.get_window('address:' .. a) if w and (w.fullscreen or 0) > 0 then full[a] = { w.fullscreen, w.fullscreen_client or w.fullscreen } end end "
             "local fine, why = pcall(function() "
             "for _, a in ipairs(all) do if #all > 1 and not (mine and mine.address == a) then op(hl.dsp.focus({ window = 'address:' .. a })) "
             "local now = hl.get_active_window() if not now or now.address ~= a then error('HELD', 0) end break end end "
@@ -702,6 +721,8 @@ def lay_lua(ws, monitor, windows, ops):
             "if on then local now = hl.get_active_monitor() if not now or now.name ~= on.name then hl.dispatch(hl.dsp.focus({ monitor = on.name })) end end "
             "if mine then local w, now, at = hl.get_window('address:' .. mine.address), hl.get_active_window(), hl.get_active_workspace() "
             "if w and w.workspace and at and w.workspace.id == at.id and not (now and now.address == mine.address) then hl.dispatch(hl.dsp.focus({ window = 'address:' .. mine.address })) end end "
+            # What filled the screen does so again, with its place among the tiles for when it no longer does.
+            "for a, f in pairs(full) do local w = hl.get_window('address:' .. a) if w and w.fullscreen ~= f[1] then hl.dispatch(hl.dsp.window.fullscreen_state({ internal = f[1], client = f[2], action = 'set', window = 'address:' .. a })) end end "
             "if not fine then error(why, 0) end ")
 
 
@@ -726,13 +747,15 @@ CALM = ("if hl.get_config('animations.enabled') then hl.config({ animations = { 
 class Change:
     """Works out all that a set of changes comes to, before any of it happens."""
 
-    def __init__(self, desk, names, swaps=(), moves=(), layouts=None, rename=None, restore=None):
+    def __init__(self, desk, names, swaps=(), moves=(), layouts=None, rename=None, restore=None, floats=None):
         self.desk, self.old = desk, names
-        self.swaps, self.moves, self.layouts, self.lua = [], [], [], []
+        self.swaps, self.moves, self.layouts, self.lua, self.ops = [], [], [], [], {}
         here = [a for a, c in desk.windows.items() if c["workspace"]["id"] == desk.current]
         self.bare = not here
         # On an empty workspace the last one used is somewhere else, and nobody is in it.
-        self.front = next((a for a in here if desk.windows[a].get("focusHistoryID") == 0), None)
+        # The one last used here. That need not be the last one used of all: a window elsewhere that closes, or that
+        # some app opened for a moment, can be that for a while.
+        self.front = min(here, key=lambda a: used(desk.windows[a]), default=None)
         at = {a: c["workspace"]["id"] for a, c in desk.windows.items()}
         exist, active, named = dict(desk.exist), set(desk.active.values()), dict(names)
         self.went = {n: n for n in exist}  # workspace -> its number after the swaps
@@ -787,6 +810,13 @@ class Change:
                 at[tab] = n
         for n, spec in (layouts or {}).items():
             self.layouts.append(self.layout(n, spec, at))
+        # What a layout made a tile of floats again, where and as large as it did.
+        self.floats = [a for a in floats or {} if a in desk.windows and not desk.windows[a].get("floating")]
+        for a in self.floats:
+            x, y, w, h, pinned = floats[a]
+            self.lua += [f'hl.dispatch(hl.dsp.window.{what}, window = "address:{a}" }})) ' for what in ('float({ action = "set"', f"resize({{ x = {w}, y = {h}", f"move({{ x = {x}, y = {y}")]
+            if pinned:
+                self.lua.append(f'hl.dispatch(hl.dsp.window.pin({{ window = "address:{a}" }})) ')
         now = set(at.values())
         kept = {n: v for n, v in named.items() if n in now or n not in had}
 
@@ -805,8 +835,13 @@ class Change:
     def placed(self, n, spec):
         """The windows a layout names."""
         found = []
-        in_layout(spec, lambda word: word if word.lower() in ("rest", "*") else found.append(self.desk.window(word)) or "")
+        in_layout(spec, lambda word: word if word.lower() in ("rest", "*") else found.append(self.tab(word)) or "")
         return found
+
+    def tab(self, word):
+        """The window it means. For one in a group that is the tab in front, or it would be another one afterwards."""
+        a = self.desk.window(word)
+        return next((t for t in self.desk.windows[a].get("grouped", []) if t in self.desk.windows and not self.desk.windows[t].get("hidden")), a)
 
     def layout(self, n, spec, at):
         """One layout, checked against what will be on that workspace by then."""
@@ -824,7 +859,7 @@ class Change:
         def each(word):
             nonlocal rest
             if word.lower() not in ("rest", "*"):
-                return desk.window(word)
+                return self.tab(word)
             rest = True
             return "(" + "/".join(others) + ")" if others else word
         said = in_layout(spec, each)
@@ -839,20 +874,42 @@ class Change:
         return {"workspace": n, "layout": said, "windows": named + (others if rest else [])}
 
     def check_layouts(self):
-        """Has oma-use read each of them, while nothing has happened yet. What is on the workspace now is not what will be."""
-        for l, ops in zip(self.layouts, at_once(lambda l: steps(l["workspace"], l["layout"], "--append-rest"), self.layouts)):
+        """Has oma-use read each of them, while nothing has happened yet."""
+        for l, ops in zip(self.layouts, at_once(self.steps, self.layouts)):
             if isinstance(ops, Oops):
                 raise Oops(f"The layout of workspace {l['workspace']}: {ops}", 2)
+            self.ops[l["workspace"]] = ops
+
+    def steps(self, l):
+        """For what is still there of it: one that closed makes room for the others."""
+        there = self.desk.windows
+        nowhere = next(n for n in range(9000, 9999) if n not in self.exist and n not in self.desk.exist)
+        return steps(l["workspace"], in_layout(l["layout"], lambda w: w if w in there else "rest"), nowhere)  # which is none
 
     def lay_out(self, seen):
         """One that does not work out leaves the tiles as Hyprland put them. seen: it is, from the overview."""
         calm = "" if seen or not slides() else CALM
-        for l, ops in zip(self.layouts, at_once(lambda l: steps(l["workspace"], l["layout"]), self.layouts)):
-            why, until = str(ops) if isinstance(ops, Oops) else None, time.monotonic() + 0.6
+        self.desk.look()
+        for l in self.layouts:
+            why, until, all_ = None, time.monotonic() + 0.6, None
             while not why:
-                out = hypr("dispatch", still(calm + lay_lua(l["workspace"], self.exist.get(l["workspace"]), l["windows"], ops)))
+                left = [a for a in l["windows"] if a in self.desk.windows]
+                if not left:
+                    why = "its windows have closed"
+                    break
+                if left != l["windows"] and left != all_:
+                    try:
+                        self.ops[l["workspace"]] = self.steps(l)
+                    except Oops as e:
+                        why = str(e)
+                        break
+                all_ = left
+                out = hypr("dispatch", still(calm + lay_lua(l["workspace"], self.exist.get(l["workspace"]), left, self.ops[l["workspace"]])))
                 if out == "ok":
                     break
+                self.desk.look()
+                if any(a not in self.desk.windows for a in left):
+                    continue  # that one closed just now: without it
                 if not out.endswith("HELD"):  # it may quote all of what it was sent
                     why = "Hyprland refused: " + short(re.sub(r"^.*\]:\d+: ", "", out, flags=re.S), 200)
                 elif time.monotonic() > until:
@@ -867,7 +924,7 @@ class Change:
         return bool(self.lua or self.layouts or self.renames)
 
     def result(self, **more):
-        return {"ok": True, "changed": bool(self), "swaps": self.swaps, "moves": self.moves, "layouts": self.layouts, "names": self.renames, **more}
+        return {"ok": True, "changed": bool(self), "swaps": self.swaps, "moves": self.moves, "layouts": self.layouts, **({"floats": self.floats} if self.floats else {}), "names": self.renames, **more}
 
     def lines(self):
         out = []
@@ -882,16 +939,24 @@ class Change:
             out.append(f"  workspace {label(l['workspace'], self.names.get(l['workspace']))} is laid out: {l['layout']}" + (f" (it was not: {l['error']})" if l.get("error") else ""))
         for r in self.renames:
             out.append(f"  workspace {r['workspace']} " + (f"is called {r['to']}" if r["to"] else "loses its name") + (f" (was {r['from']})" if r["from"] else ""))
-        return out
+        return out + [f"  {self.desk.windows[a]['class'] or '?'} \"{short(self.desk.windows[a]['title'])}\" floats again" for a in self.floats if a in self.desk.windows]
 
     def do(self, keep=None, seen=False):
         """keep: what to call it in the undo file, or None to leave that alone."""
         if keep:
             write(UNDO, {"version": 1, "session": self.desk.session, "what": keep, "time": int(time.time()),
                          "windows": {a: c["workspace"]["id"] for a, c in self.desk.windows.items()},
-                         "names": {str(n): v for n, v in self.old.items()}, "swaps": [[s["from"], s["to"]] for s in self.swaps], "layouts": [l["workspace"] for l in self.layouts]})
+                         "names": {str(n): v for n, v in self.old.items()}, "swaps": [[s["from"], s["to"]] for s in self.swaps], "layouts": [l["workspace"] for l in self.layouts],
+                         "floats": {a: [*c["at"], *c["size"], c.get("pinned", False)] for l in self.layouts for a in l["windows"] for c in [self.desk.windows[a]] if c.get("floating")}})
         if self.lua:
-            dispatch(still("".join(self.lua)))
+            named, soon = self.names != self.old, NAMES + ".new"
+            if named:  # names go by number: they change in the same moment, or a stop in between would leave them on the wrong ones
+                write_names(self.desk, self.names, soon)
+            try:
+                dispatch(still("".join(self.lua) + (f"os.rename({lua_text(soon)}, {lua_text(NAMES)}) " if named else "")))
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(soon)
             until = time.monotonic() + 0.4
             while True:
                 there = self.desk.look()
@@ -902,15 +967,15 @@ class Change:
             for m in self.moves:
                 if m["beside"]:
                     m["placed"] = self.beside(m)
+            if named:
+                write_names(self.desk, self.old if astray and self.swaps else self.names)
             if astray:
-                if not self.swaps:
-                    write_names(self.desk, self.names)
                 raise Oops("Hyprland did not move everything. Still elsewhere:\n" + "\n".join("  " + self.desk.say(a) for a in astray)
                            + ("\nThe names were left as they were." if self.swaps else "") + ("\n`liftoff undo` goes back." if keep else ""))
+        elif self.names != self.old:
+            write_names(self.desk, self.names)
         if self.layouts:
             self.lay_out(seen)
-        if self.names != self.old:
-            write_names(self.desk, self.names)
 
     def touched(self):
         """The workspaces it is about, by their numbers afterwards: those that get a window, another number or another
@@ -960,8 +1025,9 @@ def show_off(change, o):
 
 
 def carry_out(change, o, keep=None, what="Done."):
-    """Does it, for the user to see. Returns what is left for when others may change things again:
-    to wait until they are down, and to say what was done."""
+    """Does it, for the user to see. Returns what is left: to wait until they are down, and to say what was done.
+    Until then nobody else changes anything: they would do it unseen, with the user on the way to a window that
+    goes somewhere else, and the overview still has the keyboard, so nothing could be laid out."""
     guide = there = None
     if not o["dry-run"] and change:
         guide = show_off(change, o)
@@ -1129,7 +1195,7 @@ def do_name(args, o):
                 return
             wanted = [(ws, " ".join(args))]
         finish = carry_out(Change(desk, names, rename={workspace(k, names): check_name(v) for k, v in wanted}), o)
-    finish()
+        finish()
 
 
 def do_move(args, o):
@@ -1143,7 +1209,7 @@ def do_move(args, o):
         if o["beside"]:
             move.update(beside=desk.window(o["beside"]), side=side(o["side"]))
         finish = carry_out(Change(desk, names, moves=[move]), o)
-    finish()
+        finish()
 
 
 def do_swap(args, o):
@@ -1152,7 +1218,7 @@ def do_swap(args, o):
         desk = Desk()
         names = read_names(desk)
         finish = carry_out(Change(desk, names, swaps=[[workspace(a, names) for a in args]]), o, "swap")
-    finish()
+        finish()
 
 
 def do_focus(args, o):
@@ -1196,7 +1262,7 @@ def do_compact(args, o):
         if o["monitor"] and o["monitor"] not in desk.active:
             raise Oops(f"No monitor is called {o['monitor']}. There are: " + ", ".join(desk.active))
         finish = carry_out(Change(desk, read_names(desk), swaps=packed(desk, o["monitor"])), o, "compact")
-    finish()
+        finish()
 
 
 def from_json(text):
@@ -1281,7 +1347,7 @@ def do_apply(args, o):
         change = Change(desk, read_names(desk), **plan(desk, p))
         change.check_layouts()
         finish = carry_out(change, o, "apply")
-    finish()
+        finish()
 
 
 def do_undo(args, o):
@@ -1299,12 +1365,12 @@ def do_undo(args, o):
             if a in back.at and back.at[a] != n and a not in done:
                 moves.append({"window": a, "workspace": n})
                 done.update(desk.windows[a].get("grouped", []))
-        change = Change(desk, names, swaps=swaps, moves=moves, restore={int(n): v for n, v in was["names"].items()})
+        change = Change(desk, names, swaps=swaps, moves=moves, restore={int(n): v for n, v in was["names"].items()}, floats=was.get("floats"))
         gone = [a for a in was["windows"] if a not in desk.windows]
         finish = carry_out(change, {**o, "undoing": True}, what=f"Took back the last {was['what']}.")
         if not o["dry-run"]:
             os.unlink(UNDO)
-    finish()
+        finish()
     if was.get("layouts") and not o["json"]:
         print("How the tiles were split before is not kept, so that stays as it is.")
     if gone and not o["json"]:
@@ -2142,7 +2208,7 @@ class Overview:
     an answer it is not there, or something fullscreen has the screen: then the command does it alone."""
 
     def __init__(self, token=None):
-        self.token, self.link, self.rest = token or f"{os.getpid()}-{time.time_ns()}", None, b""
+        self.token, self.link, self.said = token or f"{os.getpid()}-{time.time_ns()}", None, queue.Queue()
 
     def tell(self, **what):
         dispatch(f'hl.dsp.event({lua_text("liftoff " + json.dumps({**what, "token": self.token}))})')
@@ -2151,25 +2217,27 @@ class Overview:
         """The first of these words it says about this, or None."""
         end = time.monotonic() + wait
         while self.link:
-            while b"\n" in self.rest:
-                line, self.rest = self.rest.split(b"\n", 1)
+            try:
+                said = self.said.get(timeout=max(0, end - time.monotonic()))
+            except queue.Empty:
+                break
+            if said in words:
+                return said
+            if said is None:
+                break  # Hyprland is gone
+        return None
+
+    def listen(self):
+        """All the time, also while we are at something else: whoever leaves some 300 events unread is cut off by
+        Hyprland, and arranging a full desktop makes more than that."""
+        with contextlib.suppress(OSError):
+            for line in self.link.makefile("rb"):
                 if line.startswith(b"custom>>liftoff "):
                     with contextlib.suppress(ValueError, AttributeError):
                         said = json.loads(line[16:])
-                        if said.get("re") == self.token and said.get("is") in words:
-                            return said["is"]
-            left = end - time.monotonic()
-            if left <= 0:
-                break
-            self.link.settimeout(left)
-            try:
-                more = self.link.recv(65536)
-            except OSError:
-                break
-            if not more:
-                break
-            self.rest += more
-        return None
+                        if said.get("re") == self.token:
+                            self.said.put(said.get("is") or "")
+        self.said.put(None)
 
     def lift(self, do, ws, name, wait=0, **more):
         """Whether it comes up for this."""
@@ -2179,6 +2247,7 @@ class Overview:
         except OSError:
             self.link = None
             return False
+        threading.Thread(target=self.listen, daemon=True).start()
         self.tell(do=do, ws=ws, name=name, wait=wait, **more)
         said = self.hear(0.4, "coming", "no")
         if not said:

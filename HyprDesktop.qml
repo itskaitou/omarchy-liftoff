@@ -35,8 +35,9 @@ Item {
       property string windowId: ""
       property bool live: false
       readonly property bool ready: hush || view.hasContent
+      readonly property bool shows: ready || keeps || root.awake[windowId] === true // or it would be drawn empty
       // `ready` again once there is a picture from after this call.
-      function renew() { if (!hush) view.renew() }
+      function renew() { if (!hush) { view.tries = 0; view.renew() } }
 
       // Asked to close, it keeps the picture it had, as large as it was: the window may
       // get another size, or lose its picture, while there cannot be a new one.
@@ -46,7 +47,11 @@ Item {
 
       ScreencopyView {
         id: view
-        anchors.fill: parent
+        // A new picture can be there while its place still has the old shape, and would lie in it
+        // with bare sides. On the way it fills that instead, as the one before it does.
+        readonly property real cover: photo.keeps && hasContent && sourceSize.width > 0 && sourceSize.height > 0 ? Math.max(photo.width / sourceSize.width, photo.height / sourceSize.height) : 0
+        width: cover > 0 ? sourceSize.width * cover : photo.width
+        height: cover > 0 ? sourceSize.height * cover : photo.height
         readonly property var toplevel: root.toplevelFor(photo.windowId)
         property bool dropped: false
         captureSource: toplevel && !dropped ? toplevel.wayland : null
@@ -69,9 +74,10 @@ Item {
           function onAgain(ids) { if (ids[photo.windowId] && !view.live && !view.hasContent && (view.lost || Date.now() - view.renewed > 90)) { view.lost = false; view.renew() } }
         }
         Timer {
-          interval: view.lost ? 30 : 400
+          // The first may be refused as well, and nobody says so: while a window closes, the one beside it grows.
+          interval: view.lost ? 30 : view.tries < 6 ? 50 : 400
           repeat: true
-          running: view.toplevel !== null && !photo.hush && !root.awake[photo.windowId] && !view.hasContent && view.tries < 10
+          running: view.toplevel !== null && !photo.hush && !root.awake[photo.windowId] && !view.hasContent && view.tries < 14
           onTriggered: { view.tries++; view.lost = false; view.renew() }
         }
         paintCursor: false
@@ -174,11 +180,11 @@ Item {
     var w = (turned ? m.height : m.width) / m.scale, h = (turned ? m.width : m.height) / m.scale
     var r = !covered(m) && ipc.reserved || [0, 0, 0, 0] // fullscreen, there is no bar to leave alone
     var area = { x: r[0], y: r[1], w: w - r[0] - r[2], h: h - r[1] - r[3] }
-    var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = root.windows()
+    var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = root.windows(), tabs = behind(all)
     for (var i = 0; i < all.length; i++) {
       var t = all[i], o = t.lastIpcObject, ws = o && o.workspace
       if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id || (building && !building[plain(t.address)] && !filled[ws.id])) continue
-      if (o.hidden || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
+      if (o.hidden || tabs[plain(t.address)] || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
       if (ids.indexOf(ws.id) === -1) ids.push(ws.id)
       wins.push({
         id: String(t.address), ws: ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
@@ -188,6 +194,20 @@ Item {
     }
     ids.sort(function(a, b) { return a - b })
     return { monitor: m.name, at: { x: m.x, y: m.y }, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins }
+  }
+
+  // The tabs of groups that are not in front. Hyprland 0.57 no longer calls those hidden, so it is
+  // the one that is to be seen, or on a workspace out of sight the last one used.
+  function behind(all) {
+    var by = {}, out = {}
+    all.forEach(function(t) { if (t.lastIpcObject) by[plain(t.address)] = t.lastIpcObject })
+    for (var id in by) {
+      var l = (by[id].grouped || []).map(plain).filter(function(a) { return by[a] })
+      if (l.length < 2 || l.some(function(a) { return by[a].hidden })) continue
+      var rank = function(a) { var n = by[a].focusHistoryID; return (by[a].visible ? 0 : 10000) + (n >= 0 ? n : 999) }
+      if (l.some(function(a) { return a !== id && rank(a) < rank(id) })) out[id] = true
+    }
+    return out
   }
 
   // Omarchy gives each monitor its own ten workspaces: stay inside them.
