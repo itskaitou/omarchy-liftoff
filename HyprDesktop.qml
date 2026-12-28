@@ -43,6 +43,9 @@ Item {
       // Asked to close, it keeps the picture it had, as large as it was: the window may
       // get another size, or lose its picture, while there cannot be a new one.
       readonly property bool hush: root.hushed[windowId] === true
+      // That is the one its card has already. One made for it here, at the same moment as that of the
+      // window beside it, could come out as the picture of that window.
+      readonly property bool stands: hush || (root.awake[windowId] === true && !view.hasContent)
       property size was
       onHushChanged: { if (hush) was = Qt.size(width, height); else if (view.toplevel) view.renew() }
 
@@ -83,14 +86,6 @@ Item {
           onTriggered: { view.tries++; view.lost = false; view.renew() }
         }
         paintCursor: false
-      }
-      ShaderEffectSource {
-        id: held
-        visible: photo.hush || (root.awake[photo.windowId] === true && !view.hasContent)
-        width: photo.was.width; height: photo.was.height
-        sourceItem: view
-        live: false
-        hideSource: visible
       }
 
       // While things are arranged, Hyprland gives no picture of a window until it has its

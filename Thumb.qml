@@ -74,10 +74,12 @@ Item {
       // Hyprland gives no picture of a window that is changing size, and with that the one there was is gone too.
       // The last one stays here until there is another.
       ShaderEffectSource {
-        anchors.fill: parent
+        readonly property bool stands: view.item ? view.item.stands === true : false
+        width: stands ? view.item.was.width : parent.width
+        height: stands ? view.item.was.height : parent.height
         sourceItem: view
         hideSource: true
-        live: !view.item || view.item.shows !== false
+        live: !stands && (!view.item || view.item.shows !== false)
         // Shrunk to a quarter, text needs mipmaps or it shimmers.
         smooth: true
         mipmap: true
