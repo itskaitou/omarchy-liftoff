@@ -36,7 +36,7 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 |---|---|
 | Click a window | go to it |
 | Drag a window | move it to another workspace, onto the side of a tile you drop it on, or beside another tile on its own. Between two, it gets a new one there; on the + or anywhere else, one at the end; on a number along the top, that one |
-| Drag a workspace | by the title bar that comes up when you point above it, or its wallpaper: swap it with another, or drop it on a number along the top to give it that one |
+| Drag a workspace | by the title bar that comes up when you point above it, or its wallpaper: swap it with another, or drop it on a number along the top to give it that one. On the **S** before the numbers, all its windows go to the scratchpad |
 | Two fingers up on a workspace | close everything on it, as does × on its title bar |
 | `Super + W` | close the window you point at |
 | `Super + Shift + 1` to `0` | move the window you point at to that workspace |
@@ -53,6 +53,8 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 ### Scratchpad
 
 What is in Omarchy's scratchpad (`Super + S`) lives at the top, in the **S** before the numbers, with the icons of its windows. Point at it and they come down, live like all the others; click it and they stay down until you click elsewhere. With more than fit, scroll sideways. It is there when it is empty too: take hold of a window and it lights up for you to drop it in.
+
+A whole workspace goes in the same way: drop it on the **S**, and its windows join what is there. To take everything out again, drag the bar that says Scratchpad onto a workspace, between two, onto the + or a number.
 
 A click on a window in it opens the scratchpad over the workspace you are on, with that window in focus. Typing finds what is in there as well. The scratchpad never counts as a workspace: it has no number or name, and swapping and closing gaps go past it. Omarchy's console, on `Super + backtick`, is left out.
 

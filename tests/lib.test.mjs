@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed,capsule,rail,tray,slideTo,between")
+const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed,capsule,rail,tray,bundle,slideTo,between")
 const N = load("Names.js", "clean,parse,write,set,room,remember,renumber,swap,stale,same,LONGEST,RECENT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
@@ -211,6 +211,17 @@ test("scratchpad: more than fit are scrolled, each of them into sight", () => {
   for (let i = 0; i < 12; i++) for (const from of [0, t.max / 2, t.max]) { const to = L.slideTo(at(from), "s" + i, 44); assert.ok(to >= 0 && to <= t.max && seen(at(to), "s" + i), `s${i} from ${from}`) }
   assert.equal(L.slideTo(t, "s0", 44), 0); assert.equal(L.slideTo(at(t.max), "s11", 44), t.max); assert.equal(L.slideTo(at(0), "nope", 44), 0)
   assert.equal(L.tray({ area, top: 90, wins: some(1), slide: 300, unit, none: 420 }).slide, 0)
+})
+test("scratchpad: all of it on one card, none over another", () => {
+  for (const [w, h] of SCREENS) for (const n of [0, 1, 2, 3, 5, 8, 12, 40]) {
+    const wins = Array.from({ length: n }, (_, i) => ({ id: "s" + i, w: SIZES[i % 12][0], h: SIZES[i % 12][1] })), g = w * .025, b = L.bundle(wins, w, h, g), at = `${w}x${h} with ${n}`
+    assert.equal(Object.keys(b).length, n)
+    const l = wins.map(q => ({ x: b[q.id].x, y: b[q.id].y, w: q.w * b[q.id].k, h: q.h * b[q.id].k }))
+    l.forEach((r, i) => {
+      assert.ok(r.w > 0 && r.h > 0 && r.x >= g - .01 && r.y >= g - .01 && r.x + r.w <= w - g + .01 && r.y + r.h <= h - g + .01, `${at}: inside`)
+      l.slice(0, i).forEach(o => assert.ok(r.x >= o.x + o.w + g - .01 || o.x >= r.x + r.w + g - .01 || r.y >= o.y + o.h + g - .01 || o.y >= r.y + r.h + g - .01, `${at}: apart`))
+    })
+  }
 })
 test("scratchpad: from S to the tray there is a way", () => {
   const s = { x: 500, y: 40, w: 44, h: 32 }, t = { x: 679, y: 84, w: 242, h: 200 }

@@ -232,7 +232,9 @@ Item {
   // On an empty workspace no window has the keyboard, least of all a hidden one.
   function dropFocus() {
     Hyprland.dispatch("function() local p, w, a = hl.plugin and hl.plugin.liftoff, hl.get_active_window(), hl.get_active_workspace() "
-      + "if p and p.no_focus and w and w.workspace and a and (w.workspace.id or 0) > 0 and w.workspace.id ~= a.id then p.no_focus() end end")
+      + "if p and p.no_focus and w and w.workspace and a and w.workspace.id ~= a.id then "
+      // One on a special workspace may have it as long as that is in front.
+      + "local m = hl.get_active_monitor() local s = m and hl.get_active_special_workspace(m) if not (s and w.workspace.name == s.name) then p.no_focus() end end end")
   }
   // Going somewhere here must not take the pointer along: it stays where it is.
   function still(what) {
@@ -283,6 +285,15 @@ Item {
       + "if p and p.place then pcall(p.place, \"" + plain(id) + "\", \"" + plain(spot.onto) + "\", \"" + spot.side + "\") end "
       + "if off then hl.config({ dwindle = { use_active_for_splits = false } }) end end")
   }
+  // Every window there is on one of them, all in one go; -1 is the scratchpad. Hyprland says which those are, so none
+  // is left behind that is not shown here, like a tab in the back. A group goes as one: with its first the others are there.
+  function everyLua(from, to) {
+    var called = function(n) { return n === -1 ? scratchpad : String(Math.round(n)) }
+    return "local all = hl.get_workspace_windows(\"" + called(from) + "\") or {} local ids = {} for _, w in ipairs(all) do ids[#ids + 1] = w.address end "
+      + "for _, a in ipairs(ids) do local w = hl.get_window(\"address:\" .. a) if w and w.workspace and w.workspace.name ~= \"" + called(to) + "\" and tostring(w.workspace.id) ~= \"" + called(to) + "\" then "
+      + "hl.dispatch(hl.dsp.window.move({ workspace = \"" + called(to) + "\", follow = false, window = \"address:\" .. a })) end end"
+  }
+  function moveAll(from, to) { if ((from > 0 || from === -1) && (to > 0 || to === -1) && from !== to) Hyprland.dispatch("function() " + everyLua(from, to) + " end") }
   // Which halves of a tile a window can be given: "any", only those across its
   // "long" side, or none, without the native plugin or in another layout.
   property string places: ""
@@ -312,11 +323,12 @@ Item {
   function workspaceOf(t) { var o = t.lastIpcObject; return o && o.workspace ? o.workspace.id : 0 }
   function used() { return Hyprland.workspaces.values.map(function(w) { return w.id }).concat(root.windows().map(workspaceOf)) }
   // Renumbers workspaces to make room, then gives a window the new one.
+  // Or all of the scratchpad, with -1 for the window.
   function insertWorkspace(moves, id, n) {
-    var t = target(id)
-    if (!t || !(n > 0)) return
+    var t = id === -1 ? "" : target(id)
+    if ((!t && id !== -1) || !(n > 0)) return
     var s = moves.map(function(m) { return "hl.dispatch(hl.dsp.workspace.change_id({ workspace = \"" + Math.round(m[0]) + "\", id = " + Math.round(m[1]) + " })) " }).join("")
-    Hyprland.dispatch("function() " + s + "hl.dispatch(hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })) end")
+    Hyprland.dispatch("function() " + s + (t ? "hl.dispatch(hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " }))" : everyLua(-1, n)) + " end")
   }
 
   // A window's picture stops before the window goes: asking Hyprland (0.57) for a

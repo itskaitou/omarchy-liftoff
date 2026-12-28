@@ -698,10 +698,9 @@ Item {
     var from = grown || {}
     if (shows && Date.now() < shows.until) s.tuckedUp = shows.up && s.tucked.length > 0
     if (dropped) {
-      var w = s.wins.concat(s.tucked).filter(function(v) { return v.id === dropped.id })[0] || null
-      var o = dropped.was
-      if (w && (w.ws !== dropped.ws || (o && w.x === o.x && w.y === o.y && w.w === o.w && w.h === o.h))) return // the move has not come through yet
-      if (w) from["w" + w.id] = dropped.at
+      var l = s.wins.concat(s.tucked).filter(function(v) { return dropped.at[v.id] !== undefined }), o = dropped.was
+      if (l.some(function(w) { return w.ws !== dropped.ws || (o && w.x === o.x && w.y === o.y && w.w === o.w && w.h === o.h) })) return // the move has not come through yet
+      l.forEach(function(w) { from["w" + w.id] = dropped.at[w.id] })
       dropped = null
       dropGiveUp.stop()
     }
@@ -720,6 +719,7 @@ Item {
       if (then) then()
     }, from)
     if (closing && !win(closing)) closing = ""
+    if (held && held.all && !tucked.length) cancelDrag() // all of it closed meanwhile
     flingOver()
   }
   Connections {
@@ -971,8 +971,9 @@ Item {
       var spot = heldAt(held), at = d["p" + held.ws] = { x: spot.x, y: spot.y, k: held.k, nw: held.nw, nh: held.nh, o: 1 }
       on(held.ws).forEach(function(w) { d["w" + w.id] = { x: at.x + w.x * at.k, y: at.y + w.y * at.k, k: at.k, nw: w.w, nh: w.h, o: 1 } })
     }
+    else if (held && held.moved && held.all) bundled(d)
     else if (held && held.moved) { var free = heldAt(held); d["w" + held.id] = { x: free.x, y: free.y, k: held.k, nw: held.nw, nh: held.nh, o: 1 } }
-    else if (dropped) d["w" + dropped.id] = dropped.at
+    else if (dropped) for (var id in dropped.at) d["w" + id] = dropped.at[id]
     if (flung && d["p" + flung.ws]) {
       // Never quite gone: what is asked to close from up there keeps its last picture.
       var lift = function(k) { if (d[k]) d[k] = Object.assign({}, d[k], { y: d[k].y + flung.y, o: d[k].o * Math.max(0.005, Math.min(1, 1.3 + 1.3 * flung.y / flung.h)) }) }
@@ -1047,6 +1048,11 @@ Item {
       s = still ? [0, 0] : Motion.spring(held.dock - (held.rail ? 1 : 0), held.vd, 38, dt)
       held.dock = (held.rail ? 1 : 0) + s[0]; held.vd = s[1]
       if (Math.abs(s[0]) > 0.002) busy = true
+      if (held.all) {
+        s = still ? [0, 0] : Motion.spring(held.form - 1, held.vf, 24, dt)
+        held.form = 1 + s[0]; held.vf = s[1]
+        if (Math.abs(s[0]) > 0.001) busy = true
+      }
     }
     if (ringOff) {
       var on = false
@@ -1578,7 +1584,7 @@ Item {
   readonly property bool closeHot: gripped > 0 && onClose(gripped, pointer.mouseX, pointer.mouseY)
   property int risen: 0
   onGrippedChanged: Qt.callLater(rise)
-  onHeldChanged: if (!held) Qt.callLater(rise)
+  onHeldChanged: { if (held) packed = held.all === true && held.moved === true; else Qt.callLater(rise) }
   function rise() {
     if (held || !shown || risen === gripped) return
     var quiet = Object.keys(off).length === 0
@@ -1772,7 +1778,9 @@ Item {
   // a choice until that moves, so pressing twice never closes two.
   property var spent: null
 
-  property var dropped: null
+  property var dropped: null // { ws: where to, at: { window: where it is until then }, was: the window, if it only moves on its workspace }
+  property bool packed: false // it is all of the scratchpad
+  onDroppedChanged: if (!dropped && !(held && held.all)) packed = false
   Timer { id: dropGiveUp; interval: 400; onTriggered: { root.dropped = null; root.follow(); root.compose() } }
 
   // A click on a title bar goes there, once it is sure not to be half of two: those
@@ -1830,7 +1838,8 @@ Item {
     }
     if (h.none) return
     if (!h.moved) {
-      if (Math.hypot(x - h.sx, y - h.sy) < 6 || (prefs.view === "spread" && !h.id)) return
+      if (Math.hypot(x - h.sx, y - h.sy) < 6 || (prefs.view === "spread" && h.ws)) return
+      if (h.all) bundle(h)
       h.moved = true
       pressed = ""
       trayMuted = false
@@ -1851,14 +1860,14 @@ Item {
     var a = snap ? snap.area : { x: 0, y: 0, w: 1, h: 1 }
     return Object.assign({ base: Math.floor((cur - 1) / 10) * 10 }, Layout.rail(a, 2 * Math.round(sWide / 2), Style.space))
   }
-  // S is the scratchpad, at the left end of them; it takes windows from a little further around.
+  // S is the scratchpad, at the left end of them; it takes windows, or a whole workspace, from a little further around.
   function cellAt(x, y) {
     var r = rail, takes = held && held.moved
     if (x < r.line && x >= r.sx - (takes ? Style.space(14) : 4)) return y <= r.y + r.h + (takes ? Style.space(28) : 4) ? tray : 0
     var i = Math.floor((x - r.x + r.gap / 2) / (r.w + r.gap)), n = r.base + i + 1
     return y <= r.y + r.h + (held && held.moved ? 10 : 4) && i >= 0 && i < 10 ? n : 0
   }
-  function railAt(x, y) { var n = cellAt(x, y); return n === tray ? held && held.ws ? 0 : n : n && !desktop.elsewhere(n) ? n : 0 }
+  function railAt(x, y) { var n = cellAt(x, y); return n === tray ? held && held.ws && !on(held.ws).length ? 0 : n : n && !desktop.elsewhere(n) ? n : 0 }
   readonly property int railHot: target === 1 && p > 0.6 && !held && !cardOpen && !editing && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
   function cellOf(n) {
     var r = rail, a = snap.area
@@ -1866,7 +1875,7 @@ Item {
   }
   // What is held never covers the numbers: nearing them it gets smaller, and it
   // stops just below them.
-  function under(h) { return rail.y + rail.h + 4 + (h.ws ? headH + 4 : 8) }
+  function under(h) { return rail.y + rail.h + 4 + (h.ws || h.all ? headH + 4 : 8) }
   function least(h) { return Math.min(scaleOf(h, 0), Style.space(h.rail === tray ? 110 : 190) / h.nw) }
   // How large it is on a workspace. One off the scratchpad, or in the spread, is as large as it was taken up.
   function scaleOf(h, over) { return over > 0 ? raw["p" + over].k : h.from > 0 && prefs.view !== "spread" ? raw["p" + h.from].k : h.size }
@@ -1900,7 +1909,9 @@ Item {
       heldChanged()
       return
     }
-    var aim = h.ws ? { over: slotAt(x, y) } : prefs.view === "spread" ? { over: 0 } : aimAt(x, y, h.from)
+    // Taken up by its header, and still there: that is not to anywhere yet.
+    if (h.all && !h.out) h.out = !inside(h.head, x, y)
+    var aim = h.all && !h.out ? { over: 0 } : h.ws ? { over: slotAt(x, y) } : prefs.view === "spread" ? { over: 0 } : aimAt(x, y, h.from)
     if (cellAt(x, y) || (aim.gap && !roomFor(h, aim.gap))) aim = { over: 0 }
     h.over = aim.over
     var small = scaleOf(h, h.over)
@@ -1909,7 +1920,7 @@ Item {
     // Small enough to leave the half it would take in sight, and no larger again
     // on the way elsewhere, or it would swell and shrink with all it passes.
     if (h.spot) { var t = win(h.spot.onto); h.snug = raw["p" + h.over].k * 0.35 * Math.min(t.w / h.nw, t.h / h.nh) }
-    else if (h.over === h.from) h.snug = Infinity
+    else if (h.over === h.from && !h.all) h.snug = Infinity
     openGap(aim.gap || null)
     // Small enough to sit in the slot, so you see where it is going.
     if (gap && gap.at < ids.length && inside({ x: raw.slot.x - 40, y: raw.slot.y - headH, w: raw.slot.nw + 80, h: raw.slot.nh + headH }, x, y)) h.want = Math.min(small, raw.slot.nw * 0.74 / h.nw, raw.slot.nh * 0.62 / h.nh)
@@ -1940,16 +1951,24 @@ Item {
       if (!h.moved && h.twice) edit(h.ws)
       else if (!h.moved && h.head) { tapped = h.ws; tapOver.restart() }
       else if (!h.moved) jump(h.ws)
+      else if (h.rail === tray) tuck(h)
       else if (h.rail && h.rail !== h.ws) swap(h.ws, h.rail)
       else if (h.over > 0 && h.over !== h.ws) swap(h.ws, h.over)
       else settle(h)
       return
     }
     if (!h.moved) {
-      if (inside(box("w" + h.id), x, y)) pick(h.id)
+      if (h.id && inside(box("w" + h.id), x, y)) pick(h.id)
       return
     }
     var at = resting(h), to = h.over
+    if (h.all) {
+      if (h.rail === tray) trayMuted = true
+      if (h.rail === tray || (!h.rail && !(to > 0) && !(to === -1 && gap))) putBack(h)
+      else if (to > 0) putAll(h, to)
+      else insert(h, to ? gap : null, at, to ? 0 : h.rail)
+      return
+    }
     if (h.rail === tray && h.from !== tray) { trayMuted = true; put(h.id, tray, at); return }
     if (h.rail === tray) trayMuted = true
     else if (h.rail && !to) { insert(h, null, at, h.rail); return }
@@ -1960,26 +1979,73 @@ Item {
       put(h.id, to, at, h.spot)
       return
     }
-    var f = {}
-    f["w" + h.id] = at
-    if (h.from === tray) aloftNow(h.id)
-    rebase(function() { gap = null }, f)
+    putBack(h)
+  }
+  // To where it was, and nothing has moved.
+  function putBack(h) {
+    var f = placed(h)
+    if (h.from === tray) aloftNow(Object.keys(f))
+    var from = {}
+    for (var id in f) from["w" + id] = f[id]
+    rebase(function() { gap = null }, from)
+  }
+  // Where what is held is let go: one window, or each of all those on the scratchpad.
+  function placed(h) {
+    var f = {}, at = resting(h)
+    if (h.all) tucked.forEach(function(w) { var d = disp["w" + w.id]; f[w.id] = { x: d.x, y: d.y, k: d.k, nw: d.nw, nh: d.nh, o: 1, v: at.v } })
+    else f[h.id] = at
+    return f
   }
   // Hold it where it was let go until Hyprland says where it landed.
   function put(id, to, at, spot) {
     var w = win(id)
     if (!w || w.ws !== to) sent[to] = true
-    dropped = { id: id, ws: to, at: at, was: w && w.ws === to ? w : null }
+    var there = {}
+    there[id] = at
+    dropped = { ws: to, at: there, was: w && w.ws === to ? w : null }
     dropGiveUp.restart()
     desktop.moveWindow(id, to, spot || null)
     desktop.refresh()
     compose()
   }
+  // All of the scratchpad, onto a workspace there is.
+  function putAll(h, to) {
+    sent[to] = true
+    dropped = { ws: to, at: placed(h), was: null }
+    dropGiveUp.restart()
+    desktop.moveAll(tray, to)
+    desktop.refresh()
+    compose()
+  }
+  // And all of a workspace into the scratchpad, beside what is there: they fly into S at once, and
+  // the workspace is gone, with its name. The one you are on stays, empty.
+  function tuck(h) {
+    var from = {}, want = {}, at = resting(h), was = all, ws = h.ws, l = on(ws)
+    l.forEach(function(w) { var d = disp["w" + w.id]; want[w.id] = tray; from["w" + w.id] = { x: d.x, y: d.y, k: d.k, nw: d.nw, nh: d.nh, o: 1, v: at.v } })
+    from["p" + ws] = at
+    sent[tray] = true
+    trayMuted = true
+    rebase(function() {
+      snap = Object.assign({}, snap, {
+        ids: ids.filter(function(n) { return n !== ws || n === cur }),
+        wins: wins.filter(function(w) { return w.ws !== ws }),
+        tucked: tucked.concat(l.map(function(w) { return Object.assign({}, w, { ws: tray }) }))
+      })
+      loft(was)
+      if (look === ws) look = cur
+    }, from)
+    renumbered(function(names) { return Names.renumber(names, {}, [ws], []) })
+    swapped = want
+    swapGiveUp.restart()
+    desktop.moveAll(ws, tray)
+    desktop.refresh()
+  }
   // The new workspace grows out of the slot, its neighbours take their new
   // numbers, and the window stays put until Hyprland says how it fits there.
   function insert(h, g, at, n) {
     var plan = n ? { at: n, moves: [] } : roomFor(h, g)
-    if (!plan) { var f = {}; f["w" + h.id] = at; if (h.from === tray) aloftNow(h.id); rebase(function() { gap = null }, f); return }
+    if (!plan) { putBack(h); return }
+    var goes = placed(h)
     var map = {}, from = {}, want = {}, a = snap.area, d = disp.slot
     plan.moves.forEach(function(m) { map[m[0]] = m[1] })
     var now = function(n) { return map[n] || n }
@@ -1993,26 +2059,26 @@ Item {
     for (var k in sent) moved[now(Number(k))] = true
     moved[plan.at] = true
     sent = moved
-    dropped = { id: h.id, ws: plan.at, at: at }
+    dropped = { ws: plan.at, at: goes, was: null }
     dropGiveUp.restart()
-    var was = all, mine = win(h.id)
+    var was = all
     rebase(function() {
       gap = null; slotWas = null
       snap = Object.assign({}, snap, {
         cur: now(snap.cur),
         ids: ids.map(now).filter(function(n) { return n !== gone }).concat([plan.at]).sort(function(x, y) { return x - y }),
-        wins: (mine && mine.ws === tray ? wins.concat([mine]) : wins).map(function(w) { return Object.assign({}, w, { ws: w.id === h.id ? plan.at : now(w.ws) }) }),
-        tucked: tucked.filter(function(w) { return w.id !== h.id })
+        wins: wins.concat(tucked.filter(function(w) { return goes[w.id] })).map(function(w) { return Object.assign({}, w, { ws: goes[w.id] ? plan.at : now(w.ws) }) }),
+        tucked: tucked.filter(function(w) { return !goes[w.id] })
       })
       if (!tucked.length && snap.tuckedUp) snap.tuckedUp = false
       loft(was)
       cur = now(cur); look = look === h.from && gone ? cur : now(look)
     }, from)
-    wins.forEach(function(w) { if (w.id === h.id || plan.moves.some(function(m) { return m[1] === w.ws })) want[w.id] = w.ws })
+    wins.forEach(function(w) { if (goes[w.id] || plan.moves.some(function(m) { return m[1] === w.ws })) want[w.id] = w.ws })
     renumbered(function(names) { return Names.renumber(names, map, emptied ? [h.from] : [], [plan.at]) })
     swapped = want
     swapGiveUp.restart()
-    desktop.insertWorkspace(plan.moves, h.id, plan.at)
+    desktop.insertWorkspace(plan.moves, h.all ? tray : h.id, plan.at)
     desktop.refresh()
   }
   // ---- the scratchpad: S beside the numbers, with the icons of what is on it
@@ -2041,6 +2107,31 @@ Item {
     if (query === "" || summon >= 0 || !tucked.some(hit)) return false
     var w = win(sel), b = w && w.ws !== tray && hit(w) ? raw["w" + w.id] : null, T = trayBox
     return !b || b.y >= T.y + T.h || b.y + b.nh * b.k <= T.y || b.x >= T.x + T.w || b.x + b.nw * b.k <= T.x
+  }
+  // Its header is what all of it is taken by.
+  function onHeader(x, y) { return trayAll > 0 && covers(x, y) && y < trayBox.view.y - 4 }
+  readonly property bool trayGrip: !held && pointer.containsMouse && onHeader(pointer.mouseX, pointer.mouseY)
+  // Then it is a card like a workspace, with all of its windows, small enough to see what is below it.
+  function bundle(h) {
+    var T = box("tray"), a = snap.area
+    h.was = {}
+    tucked.forEach(function(w) { h.was[w.id] = disp["w" + w.id] })
+    h.tray = T
+    h.head = { x: T.x, y: T.y, w: T.w, h: trayBox.view.y - trayBox.y }
+    h.nw = a.w; h.nh = a.h
+    h.k = h.want = h.size = h.snug = Math.min(Style.space(250) / a.w, Style.space(170) / a.h)
+    h.gx = (h.sx - T.x) / T.w
+    h.gy = -headH / 2 / (h.nh * h.k)
+  }
+  // Out of the tray and into the card, as far as it has got.
+  function bundled(d) {
+    var h = held, spot = heldAt(h), f = Math.max(0, Math.min(1, h.form)), B = Layout.bundle(tucked, h.nw, h.nh, h.nw * 0.025), T = h.tray, far = function(a, b) { return a + (b - a) * f }
+    d.tray = Object.assign({}, d.tray, { o: 0 })
+    d.pack = { x: far(T.x, spot.x), y: far(T.y, spot.y - headH), k: 1, nw: far(T.w, h.nw * h.k), nh: far(T.h, h.nh * h.k + headH), o: 1 }
+    tucked.forEach(function(w) {
+      var c = B[w.id], to = { x: spot.x + c.x * h.k, y: spot.y + c.y * h.k, k: c.k * h.k }, was = h.was[w.id] || to
+      d["w" + w.id] = { x: far(was.x, to.x), y: far(was.y, to.y), k: far(was.k, to.k), nw: w.w, nh: w.h, o: far(was.o === undefined ? 1 : was.o, 1) }
+    })
   }
   readonly property bool trayUp: trayFree && (trayPinned || trayNear || traySought)
   onTrayUpChanged: Qt.callLater(trayTurned) // what follows moves things, which trayUp itself looks at
@@ -2134,6 +2225,13 @@ Item {
       var by = trayBox.max && inside({ x: trayBox.x, y: v.y, w: trayBox.w, h: v.h }, x, y) ? x < v.x + edge && slide > 1 ? -1 : x > v.x + v.w - edge && slide < trayBox.max - 1 ? 1 : 0 : 0
       if (by) slideTo(slide + by * v.w * 0.7)
       else if (trayWindowAt(x, y)) return false
+      else if (onHeader(x, y)) {
+        held = {
+          all: true, id: "", ws: 0, from: tray, sx: x, sy: y, x: x, y: y, moved: false, over: 0, form: 0, vf: 0, out: false,
+          gx: 0, gy: 0, k: 1, want: 1, vk: 0, rail: 0, dock: 0, vd: 0, size: 1, spot: null, snug: 1, nw: 1, nh: 1, vx: 0, vy: 0, t: Date.now()
+        }
+        return true
+      }
       held = { none: true, dead: true, sx: x, sy: y }
       return true
     }
@@ -2203,11 +2301,13 @@ Item {
     all.forEach(function(w) { if (before[w.id] && before[w.id] !== w.ws && (w.ws === tray || before[w.id] === tray)) { up = up || Object.assign({}, aloft); up[w.id] = true } })
     if (up) aloft = up
   }
-  function inTray(id) { return !aloft[id] && !(held !== null && held.moved === true && held.id === id) && !(dropped !== null && dropped.id === id) && !(snap.tuckedUp && p < 0.999) }
-  function aloftNow(id) { var up = Object.assign({}, aloft); up[id] = true; aloft = up }
+  function inTray(id) { return !aloft[id] && !inHand(id) && !(snap.tuckedUp && p < 0.999) }
+  // Held, or let go of and not there yet.
+  function inHand(id) { return (held !== null && held.moved === true && (held.all ? tucked.some(function(w) { return w.id === id }) : held.id === id)) || (dropped !== null && dropped.at[id] !== undefined) }
+  function aloftNow(list) { var up = Object.assign({}, aloft); list.forEach(function(id) { up[id] = true }); aloft = up }
   function landed() {
     var left = null
-    for (var id in aloft) if (!off["w" + id] && !(dropped && dropped.id === id)) { left = left || Object.assign({}, aloft); delete left[id] }
+    for (var id in aloft) if (!off["w" + id] && !(dropped && dropped.at[id])) { left = left || Object.assign({}, aloft); delete left[id] }
     if (left) aloft = left
   }
   // It is to come down with us, or not to be there. Until Hyprland says so itself.
@@ -2268,11 +2368,8 @@ Item {
     var h = held
     held = null; pressed = ""
     if (!h || !h.moved) return
-    if (h.ws) { settle(h); return }
-    var f = {}
-    f["w" + h.id] = resting(h)
-    if (h.from === tray) aloftNow(h.id)
-    rebase(function() { gap = null }, f)
+    if (h.ws) settle(h)
+    else putBack(h)
   }
 
   function iconFor(cls) {
@@ -2445,7 +2542,8 @@ Item {
             kept: away
             picture: root.desktop ? root.desktop.picture : null
             r: root.disp["w" + modelData] || null
-            lifted: (root.held !== null && root.held.moved === true && root.held.id === modelData) || (root.dropped !== null && root.dropped.id === modelData)
+            lifted: root.inHand(modelData) && !several
+            readonly property bool several: root.inHand(modelData) && root.packed
             readonly property bool carried: w !== null && root.carrying(w.ws)
             pressed: root.pressed === modelData
             quiet: w !== null && root.lit(w.ws) ? 1 : root.quiet
@@ -2453,7 +2551,7 @@ Item {
             // Never an empty tile: it is there as soon as its picture is.
             property real come: root.coming[modelData] ? 0 : 1
             Behavior on come { enabled: come === 0; NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
-            live: root.shown && root.revealed && (!away || root.trayUp || root.snap.tuckedUp || lifted || root.aloft[modelData] === true) && !(root.desktop && root.desktop.parting[modelData])
+            live: root.shown && root.revealed && (!away || root.trayUp || root.snap.tuckedUp || lifted || several || root.aloft[modelData] === true) && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
@@ -2462,7 +2560,7 @@ Item {
             line: lifted || flies || (root.p < 0.02 && w && w.ws === root.cur && !root.snap.tuckedUp && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
               || (root.p < 0.02 && away && root.snap.tuckedUp && (root.target === 0 ? root.sel : root.front()) === modelData)
               ? Commons.Color.accent : Qt.rgba(0.35, 0.35, 0.35, 0.67)
-            z: lifted ? 800 : root.aloft[modelData] ? 790 : away ? 620 + (w.floating ? 10 : 0) + Math.max(0, 9 - w.order) : flies ? 331 + (w && w.floating ? 4 : 0) + (w ? Math.max(0, 4 - w.order) : 0) : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
+            z: lifted ? 800 : several || root.aloft[modelData] ? 790 : away ? 620 + (w.floating ? 10 : 0) + Math.max(0, 9 - w.order) : flies ? 331 + (w && w.floating ? 4 : 0) + (w ? Math.max(0, 4 - w.order) : 0) : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
             onReadyChanged: {
               root.maybeReveal()
               if (ready) root.came(modelData)
@@ -2615,6 +2713,44 @@ Item {
           opacity: root.snap !== null && root.snap.tuckedUp && root.desktop && root.desktop.dim ? root.desktop.dim * Math.max(0, 1 - 1.6 * root.p) : 0
           color: "black"
         }
+        Rectangle {
+          // the scratchpad, all of it in hand
+          id: pack
+          property var b: ({ x: 0, y: 0, w: 0, h: 0 })
+          readonly property var now: root.disp.pack || null
+          onNowChanged: if (now) b = root.box("pack")
+          readonly property bool up: now !== null
+          z: 785
+          x: b.x - 2; y: b.y; width: b.w + 4; height: b.h + 2
+          visible: opacity > 0
+          opacity: up ? 1 : 0
+          Behavior on opacity { enabled: !pack.up; NumberAnimation { duration: Style.duration(110) } }
+          color: Qt.alpha(Commons.Color.background, 0.94)
+          border.width: 2
+          border.color: Commons.Color.accent
+          Rectangle {
+            width: parent.width; height: root.headH
+            color: Commons.Color.accent
+            Text {
+              id: packMany
+              anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+              textFormat: Text.PlainText
+              text: Commons.I18n.formatNumber(root.trayAll)
+              visible: parent.width > Style.space(90)
+              color: Qt.alpha(Commons.Color.background, 0.7)
+              font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+            }
+            Text {
+              anchors { left: parent.left; leftMargin: 10; right: packMany.visible ? packMany.left : parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+              textFormat: Text.PlainText
+              text: strings.t("scratchpad")
+              elide: Text.ElideRight
+              maximumLineCount: 1
+              color: Commons.Color.background
+              font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+            }
+          }
+        }
         Item {
           // the scratchpad, unfolded
           id: trayCard
@@ -2632,7 +2768,7 @@ Item {
             radius: Style.cornerRadius
             color: Commons.Color.background
             border.width: Math.max(1, Style.space(2))
-            border.color: trayCard.ink
+            border.color: root.trayGrip ? Commons.Color.accent : trayCard.ink
             Text {
               id: trayName
               x: Style.space(16)
@@ -2640,7 +2776,7 @@ Item {
               verticalAlignment: Text.AlignVCenter
               textFormat: Text.PlainText
               text: strings.t("scratchpad")
-              color: trayCard.ink
+              color: root.trayGrip ? Commons.Color.accent : trayCard.ink
               font { family: Style.font.family; pixelSize: Style.font.title; bold: true }
             }
             Text {
@@ -2904,7 +3040,7 @@ Item {
             Component.onCompleted: parent = place
             readonly property bool below: root.prefs.view === "spread" && !away
             readonly property bool up: root.held !== null && root.held.moved === true && root.held.id === modelData
-            z: up ? 810 : away || root.aloft[modelData] ? 791 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
+            z: up ? 810 : away || root.inHand(modelData) || root.aloft[modelData] ? 791 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
             icon: w ? root.iconFor(w.cls) : ""
@@ -2959,7 +3095,7 @@ Item {
           // Windows sliding under a resting pointer are not a choice.
           property real lx: -1
           property real ly: -1
-          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.editing ? Qt.ArrowCursor : root.closeHot || root.keepHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
+          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.editing ? Qt.ArrowCursor : root.closeHot || root.keepHot || root.railHot ? Qt.PointingHandCursor : root.gripped || root.trayGrip ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
           onPressed: function(m) { root.panStop(); root.press(m.x, m.y) }
           onWheel: function(e) {
             // Qt rounds a finger's small steps to 0 px, but not in angleDelta,
@@ -3022,10 +3158,10 @@ Item {
           }
           Rectangle { x: railBox.r.line - railBox.r.sx; y: (parent.height - height) / 2; width: 1; height: Style.space(22); color: Qt.alpha(Commons.Color.foreground, 0.22) }
           Rectangle {
-            // S, the scratchpad: with what is on it, and lit up for as long as there is a window to drop
+            // S, the scratchpad: with what is on it, and lit up for as long as there is something to drop
             id: pad
             readonly property var fit: root.sFit
-            readonly property bool taking: railBox.taking && root.held.id !== ""
+            readonly property bool taking: railBox.taking && (!root.held.ws || root.on(root.held.ws).length > 0)
             readonly property bool own: taking && root.held.from === root.tray
             readonly property bool hot: taking && railBox.aimed === root.tray
             readonly property bool open: root.trayUp || (!railBox.taking && railBox.aimed === root.tray)
