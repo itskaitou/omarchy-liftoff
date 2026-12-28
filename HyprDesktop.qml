@@ -35,8 +35,10 @@ Item {
       id: photo
       property string windowId: ""
       property bool live: false
-      readonly property bool ready: hush || view.hasContent
-      readonly property bool shows: ready || keeps || root.awake[windowId] === true // or it would be drawn empty
+      property bool on: true // there is a capture, which is as large as the window, and two of them while it is live
+      readonly property bool ready: on && (hush || view.hasContent)
+      readonly property bool shows: on && (ready || keeps || root.awake[windowId] === true) // or it would be drawn empty
+      readonly property bool busy: hush || keeps || root.keeping || root.awake[windowId] === true // not the moment to let go of it
       // `ready` again once there is a picture from after this call.
       function renew() { if (!hush) { view.tries = 0; view.renew() } }
 
@@ -53,12 +55,12 @@ Item {
         id: view
         // A new picture can be there while its place still has the old shape, and would lie in it
         // with bare sides. On the way it fills that instead, as the one before it does.
-        readonly property real cover: photo.keeps && hasContent && sourceSize.width > 0 && sourceSize.height > 0 ? Math.max(photo.width / sourceSize.width, photo.height / sourceSize.height) : 0
+        readonly property real cover: root.keeping && !photo.hush && hasContent && sourceSize.width > 0 && sourceSize.height > 0 ? Math.max(photo.width / sourceSize.width, photo.height / sourceSize.height) : 0
         width: cover > 0 ? sourceSize.width * cover : photo.width
         height: cover > 0 ? sourceSize.height * cover : photo.height
         readonly property var toplevel: root.toplevelFor(photo.windowId)
         property bool dropped: false
-        captureSource: toplevel && !dropped ? toplevel.wayland : null
+        captureSource: toplevel && photo.on && !dropped ? toplevel.wayland : null
         live: photo.live
         function renew() { dropped = true; dropped = false; renewed = Date.now() }
         property real renewed: 0
@@ -69,20 +71,20 @@ Item {
         property bool lost: false
         property int tries: 0
         onHasContentChanged: {
-          lost = !hasContent && !dropped
+          lost = !hasContent && !dropped && photo.on
           if (hasContent) tries = 0
         }
         onToplevelChanged: tries = 0
         Connections {
           target: root
-          function onAgain(ids) { if (ids[photo.windowId] && !view.live && !view.hasContent && (view.lost || Date.now() - view.renewed > 90)) { view.lost = false; view.renew() } }
+          function onAgain(ids) { if (photo.on && ids[photo.windowId] && !view.live && !view.hasContent && (view.lost || Date.now() - view.renewed > 90)) { view.lost = false; view.renew() } }
         }
         Timer {
           // The first may be refused as well, and nobody says so: while a window closes, the one beside it grows.
           // With everything to be made at once it takes longer, and asking again would start it over.
           interval: view.lost ? 30 : root.waking && !view.tries ? 130 : view.tries < 6 ? 50 : 400
           repeat: true
-          running: view.toplevel !== null && !photo.hush && !root.awake[photo.windowId] && !view.hasContent && view.tries < 14
+          running: photo.on && view.toplevel !== null && !photo.hush && !root.awake[photo.windowId] && !view.hasContent && view.tries < 14
           onTriggered: { view.tries++; view.lost = false; view.renew() }
         }
         paintCursor: false

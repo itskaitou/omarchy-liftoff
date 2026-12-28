@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -75,7 +76,8 @@ Item {
       property string travel: "medium"
       property string names: "show"
       property string onLogin: "ask"
-      property var standby: 5
+      property var standby: "auto"
+      property string live: "auto"
     }
   }
   // Hand-edited values that mean nothing fall back to the default.
@@ -85,8 +87,12 @@ Item {
     travel: Motion.TRAVEL[stored.travel] ? stored.travel : "medium",
     names: stored.names === "hide" ? "hide" : "show",
     onLogin: ["ask", "auto", "off"].indexOf(stored.onLogin) !== -1 ? stored.onLogin : "ask",
-    standby: stored.standby === "always" ? Infinity : typeof stored.standby === "number" && stored.standby >= 0 ? stored.standby : 5 // minutes
+    standby: stored.standby === "always" ? Infinity : typeof stored.standby === "number" && stored.standby >= 0 ? stored.standby : memory <= 6 ? 0 : memory <= 12 ? 1 : 5, // minutes
+    live: ["all", "pointed"].indexOf(stored.live) !== -1 ? stored.live : memory <= 6 ? "pointed" : "all"
   })
+  // How much this computer has, in GiB. With little, what is only there to be quick makes everything else slow.
+  readonly property real memory: { var m = /MemTotal:\s*(\d+)/.exec(meminfo.text()); return m ? m[1] / 1048576 : 16 }
+  FileView { id: meminfo; path: Quickshell.env("LIFTOFF_MEMINFO") || "/proc/meminfo"; blockLoading: true; printErrors: false }
   function choose(key, value) {
     if (key === "view") rebase(function() { stored.view = value; look = cur; pan = middle(cur); panStop() })
     else stored[key] = value
@@ -1130,6 +1136,7 @@ Item {
     revealed = false
     hush = { x: 0, v: 0 }
     drawn = 0; lag = 0; lagVel = 0
+    turns = 0
     marks = []; frames = 0; slow = 0; worst = 0; mark(asleep ? "begin rested" : "begin")
     var woken = asleep
     asleep = false; restEnd.stop(); sweepSoon.stop()
@@ -1138,7 +1145,7 @@ Item {
     desktop.watching = true
     if (standby && panel.screen && panel.screen.name !== s.monitor) panel.remap()
     // Only what is in front of you has to be of this very moment. Woken, all of it is: asking again only takes longer.
-    if (!woken) for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && (t.w.ws === cur || (snap.tuckedUp && t.w.ws === tray))) t.renew() }
+    if (!woken) for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.w && (t.w.ws === cur || (snap.tuckedUp && t.w.ws === tray))) t.renew(); else if (t && prefs.live !== "all") t.stale = true }
     desktop.refresh()
     revealLate.again = false; revealLate.restart()
     compose()
@@ -1153,7 +1160,7 @@ Item {
   property int slow: 0
   property real worst: 0
   function mark(what) { if (timing) marks.push(what + " " + (marks.length ? Date.now() - marks.t0 : (marks.t0 = Date.now(), 0))) }
-  Component.onCompleted: if (timing) console.info("liftoff timing: loaded", Qt.resolvedUrl("."))
+  Component.onCompleted: { if (prefs.standby === 0) asleep = true; if (timing) console.info("liftoff timing: loaded", Qt.resolvedUrl(".")) }
   onRevealedChanged: { if (revealed && desktop && desktop.waking) desktop.waking = false; if (revealed) mark("pictures") }
   function hide() {
     editDone(true)
@@ -1173,6 +1180,7 @@ Item {
     if (desktop) desktop.watching = false
     prepare()
     if (!standby) clear()
+    sweepSoon.restart()
   }
   function aim(to, speed, pace) {
     target = to
@@ -1322,8 +1330,31 @@ Item {
   function maybeReveal() {
     if (!shown || revealed) return
     var l = snap.tuckedUp ? on(cur).concat(tucked) : on(cur)
-    if (thumbs.count >= l.length && !unseen(l).length && backdrop.status !== Image.Loading) revealed = true
+    if (thumbs.count >= l.length && !unseen(l).length && backdrop.status !== Image.Loading) uncover()
   }
+  // Those without a picture come in as they get one.
+  function uncover() {
+    var c = Object.assign({}, coming)
+    unseen(all, true).forEach(function(id) { c[id] = true })
+    coming = c
+    revealed = true
+  }
+  // Where you are, all windows get their picture at once. The others take turns: a few at a time, or there would be
+  // a copy of every window in full, all in the same frame.
+  property int turns: 0
+  Timer {
+    interval: 16
+    repeat: true
+    running: root.snap !== null && root.turns < thumbs.count
+    onTriggered: {
+      var n = 0, now = Date.now()
+      for (var i = 0; i < thumbs.count; i++) { var t = thumbs.itemAt(i); if (t && t.waits && now - t.since < 400) n++ }
+      if (n < 6) root.turns += 2 // with 23 windows all are there by the time you are up
+      if (root.turns >= thumbs.count && root.memory <= 12) sweepSoon.restart() // what they needed for a moment
+    }
+  }
+  // The workspace that is pointed at, or gone to.
+  readonly property int pointed: { var w = sel ? win(sel) : null; return w ? w.ws : look }
   function came(id) { if (coming[id]) { var c = Object.assign({}, coming); delete c[id]; coming = c } }
   // Those of these windows of which there is no picture, or not even an old one.
   function unseen(l, ever) {
@@ -1341,10 +1372,7 @@ Item {
       if (root.revealed || !root.shown) return
       if (!again && root.unseen(root.on(root.cur)).some(function(id) { return root.desktop.toplevelFor(id) !== null })) { again = true; restart(); return }
       root.mark("gave up waiting, wallpaper " + backdrop.status)
-      var c = Object.assign({}, root.coming)
-      root.unseen(root.all, true).forEach(function(id) { c[id] = true })
-      root.coming = c
-      root.revealed = true
+      root.uncover()
     }
   }
   onOpenedChanged: if (opened) Qt.callLater(function() { scene.forceActiveFocus() })
@@ -2401,6 +2429,8 @@ Item {
       return Qt.size(w, h)
     }
     readonly property url wallpaper: paper.source
+    // OverlayWindow says this itself, in the middle of working out what depends on it, which is a binding loop.
+    onTargetMonitorChanged: if (targetMonitor && targetMonitor === Hyprland.focusedMonitor) focusConfirmed = true
     onBackingWindowVisibleChanged: if (backingWindowVisible) root.mark("window")
     onStrictReadyChanged: if (strictReady) root.mark("screen")
     onContentRevealedChanged: if (contentRevealed) root.mark("shown")
@@ -2532,6 +2562,7 @@ Item {
           onCountChanged: root.maybeReveal()
           Thumb {
             required property string modelData
+            required property int index
             readonly property var w: root.win(modelData)
             windowId: modelData
             // In the tray, and cut off where that ends, unless it is on its way.
@@ -2551,7 +2582,13 @@ Item {
             // Never an empty tile: it is there as soon as its picture is.
             property real come: root.coming[modelData] ? 0 : 1
             Behavior on come { enabled: come === 0; NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
-            live: root.shown && root.revealed && (!away || root.trayUp || root.snap.tuckedUp || lifted || several || root.aloft[modelData] === true) && !(root.desktop && root.desktop.parting[modelData])
+            dpr: panel.devicePixelRatio
+            watched: root.shown
+            // Before you go up the others are as large as the desktop too, but not to be seen.
+            near: root.p > 0.98 || lifted || several || (w !== null && w.ws === (root.target === 0 && root.shown ? root.pointed : root.cur))
+            turn: root.turns > index || (root.shown && w !== null && (w.ws === root.cur || (away && root.snap.tuckedUp)))
+            within: r !== null && r.o > 0.004 && r.x < panel.width && r.y < panel.height && r.x + r.nw * r.k > 0 && r.y + r.nh * r.k > 0
+            live: root.shown && root.revealed && (root.prefs.live === "all" || (w !== null && w.ws === root.pointed) || lifted || several) && (!away || root.trayUp || root.snap.tuckedUp || lifted || several || root.aloft[modelData] === true) && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
