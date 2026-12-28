@@ -398,9 +398,14 @@ def hypr(*args):
 def ask(what):
     out = hypr("-j", what)
     try:
-        return json.loads(out)
+        said = json.loads(out)
     except ValueError:
         raise Oops("Hyprland did not answer: " + (out.splitlines() or ["nothing"])[0]) from None
+    # Special workspaces (scratchpad, minimized, qconsole) omit "id" on Hyprland 0.57+.
+    if what in ("clients", "workspaces"):
+        for w in said:
+            (w["workspace"] if what == "clients" else w).setdefault("id", -1)
+    return said
 
 
 def session():

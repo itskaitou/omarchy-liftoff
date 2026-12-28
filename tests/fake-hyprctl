@@ -4,11 +4,12 @@
 const fs = require("fs"), file = process.env.FAKE_DESK, D = JSON.parse(fs.readFileSync(file, "utf8"))
 const args = process.argv.slice(2), out = v => console.log(typeof v === "string" ? v : JSON.stringify(v))
 const what = args.filter(a => a !== "-j")
+const special = w => "special:" + (w.special === true ? "scratchpad" : w.special)
 const spaces = () => {
   const l = new Map()
   for (const m of D.monitors) l.set(m.active, m.name)
-  for (const w of D.windows) l.set(w.ws, D.homes[w.ws] || D.monitors[0].name)
-  return [...l].map(([id, monitor]) => ({ id, name: String(id), monitor, windows: D.windows.filter(w => w.ws === id).length }))
+  for (const w of D.windows) if (!w.special) l.set(w.ws, D.homes[w.ws] || D.monitors[0].name)
+  return [...l].map(([id, monitor]) => ({ id, name: String(id), monitor, windows: D.windows.filter(w => w.ws === id && !w.special).length }))
 }
 // With "dwindle" in the file: tiles as Hyprland has them, a tree for each workspace. A window that is new
 // halves the last tile the long way, place() and resize do what the plugin and Hyprland do.
@@ -52,9 +53,9 @@ function start(line, ws) {
 if (D.dwindle) tile()
 if (what[0] === "instances") out(D.instances || [{ instance: "one" }])
 else if (what[0] === "monitors") out(D.monitors.map((m, id) => ({ id, name: m.name, focused: m.focused === true, activeWorkspace: { id: m.active, name: String(m.active) }, x: 0, y: 0, width: 1600, height: 1000, scale: 1, reserved: [0, 40, 0, 0] })))
-else if (what[0] === "workspaces") out(spaces())
+else if (what[0] === "workspaces") out([...spaces(), ...[...new Set(D.windows.filter(w => w.special).map(special))].map(name => ({ address: name, type: "special", name, monitor: "eDP-1", windows: 1 }))])
 else if (what[0] === "clients") out(D.windows.map((w, i) => ({
-  address: w.id, mapped: true, workspace: { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: w.size || [100, 900],
+  address: w.id, mapped: true, workspace: w.special ? { address: special(w), type: "special", name: special(w) } : { id: w.ws, name: String(w.ws) }, class: w.cls, title: w.title, monitor: 0, at: w.at || [i * 100, 0], size: w.size || [100, 900],
   floating: w.floating === true, hidden: w.hidden === true, fullscreen: w.full || 0, focusHistoryID: i, pid: w.pid || 999999 + i, grouped: w.grouped || []
 })))
 else if (what[0] === "plugin") out(D.dwindle ? "Plugin liftoff by someone" : "no plugins loaded")

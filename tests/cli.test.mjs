@@ -206,3 +206,17 @@ test("many at once: no name is lost", async () => {
   await Promise.all([1, 2, 5, 7, 11].map(n => new Promise(r => spawn(cli, ["name", String(n), "N" + n], { env: d.env }).on("exit", r))))
   assert.deepEqual(d.names(), { 1: "N1", 2: "N2", 5: "N5", 7: "N7", 11: "N11" })
 })
+test("special workspaces without id (Hyprland 0.57+) do not crash Desk", () => {
+  const d = desk()
+  d.set(q => {
+    q.windows.push(
+      { id: "0xaaaa08", special: "minimized", cls: "chromium", title: "Minimized" },
+      { id: "0xaaaa09", special: true, cls: "foot", title: "Scratch" }
+    )
+  })
+  const s = d.json(["state"])
+  assert.equal(s.windows.length, 6)
+  assert.ok(s.workspaces.every(w => w.id > 0))
+  d.ok(["move", A, "2"])
+  assert.equal(d.where()[A], 2)
+})
