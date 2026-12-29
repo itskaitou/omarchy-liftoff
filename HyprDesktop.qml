@@ -191,6 +191,7 @@ Item {
       var on = away && Hyprland.monitors.values.filter(function(q) { return q.id === o.monitor })[0] || m
       ;(away ? tucked : wins).push({
         id: String(t.address), ws: away ? -1 : ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
+        initialClass: String(o.initialClass || ""), appId: String(t.wayland && t.wayland.appId || ""),
         x: o.at[0] - on.x - area.x, y: o.at[1] - on.y - area.y, w: o.size[0], h: o.size[1],
         floating: o.floating === true, full: o.fullscreen > 0, order: o.focusHistoryID === undefined ? 999 : o.focusHistoryID
       })

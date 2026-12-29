@@ -5,6 +5,7 @@ const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, impo
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
 const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed,capsule,rail,tray,bundle,slideTo,between")
 const N = load("Names.js", "clean,parse,write,set,room,remember,renumber,swap,stale,same,LONGEST,RECENT")
+const I = load("IconResolver.js", "normalize,buildIndex,findInIndex,findEntry,findAgentByTitle,iconCandidates")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -56,6 +57,33 @@ test("names", () => {
   assert.deepEqual(n, { 1: "One", 2: "Two · B", 3: "vim - x.c", 4: "Docs", 5: "x" })
   const m = L.names([{ id: 1, cls: "x", title: "Notifications / X" }, { id: 2, cls: "c", title: "me/repo: What it is - Google Chrome" }, { id: 3, cls: "f", title: "ssh: a b" }])
   assert.deepEqual([m[1], m[2], m[3]], ["Notifications", "me/repo", "ssh: a b"])
+  const a = L.names([{ id: 1, cls: "org.omarchy.agent", title: "◆ Antigravity" }, { id: 2, cls: "org.omarchy.agent", title: "◇ Codex" }])
+  assert.deepEqual(a, { 1: "Antigravity", 2: "Codex" })
+})
+
+test("icons: resolves Omarchy agents, terminals, web apps, TUI entries, and fallbacks", () => {
+  const entries = [
+    { id: "omarchy-agent-agy", name: "Antigravity", startupClass: "org.omarchy.agy", execString: "omarchy-agent --agent agy --app-id=org.omarchy.agy", icon: "omarchy-agent-agy" },
+    { id: "antigravity", name: "Antigravity", startupClass: "Antigravity", execString: "/home/user/.local/bin/antigravity %U", icon: "" },
+    { id: "omarchy-terminal", name: "Terminal", startupClass: "", execString: "omarchy-launch-terminal", icon: "omarchy-terminal" },
+    { id: "org.telegram.desktop", name: "Telegram", startupClass: "TelegramDesktop", execString: "Telegram -- %U", icon: "org.telegram.desktop" },
+    { id: "WhatsApp", name: "WhatsApp", startupClass: "chrome-web.whatsapp.com__-Default", execString: "omarchy-launch-webapp https://web.whatsapp.com/", icon: "whatsapp" },
+    { id: "custom-tui", name: "Lazygit", startupClass: "", execString: "xdg-terminal-exec --app-id=org.custom.lazygit -e lazygit", command: ["/usr/bin/lazygit"], runInTerminal: true, icon: "lazygit" },
+    { id: "hidden-app", name: "Hidden", startupClass: "hidden", icon: "hidden", noDisplay: true },
+    { id: "chat-a", name: "Chat", startupClass: "", icon: "chat-a" },
+    { id: "chat-b", name: "Chat", startupClass: "", icon: "chat-b" },
+  ]
+  const index = I.buildIndex(entries)
+  assert.deepEqual(I.iconCandidates(index, "org.omarchy.agent", "◆ Antigravity"), ["omarchy-agent-agy", "omarchy-agent", "agent", "omarchy", "org.omarchy.agent"])
+  assert.deepEqual(I.iconCandidates(index, "org.omarchy.agent", ""), ["omarchy-agent", "agent", "omarchy", "org.omarchy.agent"])
+  assert.deepEqual(I.iconCandidates(index, "org.omarchy.terminal", "Omarchy"), ["omarchy-terminal", "terminal", "omarchy", "org.omarchy.terminal"])
+  assert.deepEqual(I.iconCandidates(index, "org.telegram.desktop", "Comms team – (979)"), ["org.telegram.desktop"])
+  assert.deepEqual(I.iconCandidates(index, "chrome-web.whatsapp.com__chat-Default", "WhatsApp"), ["whatsapp", "chrome-web.whatsapp.com__chat-Default", "chrome-web.whatsapp.com__chat-default"])
+  assert.deepEqual(I.iconCandidates(index, "org.custom.lazygit", "lazygit"), ["lazygit", "org.custom.lazygit"])
+  assert.deepEqual(I.iconCandidates(index, "org.omarchy.lazygit", "lazygit"), ["lazygit", "omarchy-lazygit", "omarchy", "org.omarchy.lazygit"])
+  assert.equal(I.findInIndex(index, ["hidden-app"]), null)
+  assert.equal(I.findInIndex(index, ["chat"]), null)
+  assert.deepEqual(I.iconCandidates(index, "unknown.app", "Unknown"), ["unknown.app"])
 })
 test("arrow keys", () => {
   const o = at("grid", 1), r = Object.fromEntries(wins.map(w => [w.id, o["w" + w.id]]))
