@@ -58,8 +58,8 @@ Item {
 
   readonly property var keys: ["x", "y", "k", "nw", "nh", "o"]
   readonly property bool still: Style.duration(100) === 0 // animations are off
-  property real openW: 17 // a flick opens a little quicker, see aim()
-  property real closeW: 32 // going to a window is quicker, see land()
+  property real openW: 26 // a flick opens a little quicker, see aim()
+  property real closeW: 48 // going to a window is quicker, see land()
 
   // ---- preferences
   FileView {
@@ -812,7 +812,7 @@ Item {
     var R = gridOf()
     panHeld = false
     panGoal = Motion.stop(Layout.stops(R), pan, v, 0.12)
-    panVel = Motion.landing(v, panGoal - pan, 28)
+    panVel = Motion.landing(v, panGoal - pan, 42)
     tick.start()
   }
   function panStep(dt) {
@@ -832,7 +832,7 @@ Item {
     if (panHeld && Date.now() - panStamp > 140) panLetGo(0)
     if (panHeld) return true
     if (panGoal === null) { if (end === pan) return false; panGoal = end }
-    var goal = Math.max(0, Math.min(R.max, panGoal)), s = still ? [0, 0] : Motion.spring(pan - goal, panVel, 28, dt)
+    var goal = Math.max(0, Math.min(R.max, panGoal)), s = still ? [0, 0] : Motion.spring(pan - goal, panVel, 42, dt)
     pan = goal + s[0]; panVel = s[1]
     if (Math.abs(s[0]) > 0.3 || Math.abs(panVel) > 5) return true
     pan = goal; panStop()
@@ -1003,7 +1003,7 @@ Item {
   // Fingers do not wait, so a swipe then glides from the desktop to where they
   // have got to: `lag` is what is still missing.
   property int drawn: 0
-  readonly property bool onScreen: drawn >= 2
+  readonly property bool onScreen: drawn >= 1
   property real lag: 0
   property real lagVel: 0
   function step(dt) {
@@ -1016,7 +1016,7 @@ Item {
     }
     if (swiping) {
       if (lag !== 0) {
-        s = still ? [0, 0] : Motion.spring(lag, lagVel, 22, dt)
+        s = still ? [0, 0] : Motion.spring(lag, lagVel, 33, dt)
         lag = s[0]; lagVel = s[1]
         if (Math.abs(lag) > 0.0005 || Math.abs(lagVel) > 0.005) busy = true
         else lag = lagVel = 0
@@ -1039,7 +1039,7 @@ Item {
       if (f.wait > 0) { f.wait -= dt; busy = true; continue }
       for (var i = 0; i < keys.length; i++) {
         var a = keys[i], eps = a === "k" || a === "o" ? 0.0004 : 0.12
-        s = Motion.spring(f[a], f.v[a], f.pace || 32, dt)
+        s = Motion.spring(f[a], f.v[a], f.pace || 48, dt)
         f[a] = s[0]; f.v[a] = s[1]
         if (Math.abs(s[0]) > eps || Math.abs(s[1]) > eps * 20) alive = true
       }
@@ -1195,11 +1195,11 @@ Item {
     }
     // Letting go of a slow swipe settles gently; 2 is a brisk drag, 4 a flick, and a
     // key press (no speed at all) wants to be there.
-    closeW = pace || 32
+    closeW = pace || 48
     if (to) { going = null; savedSoon.restart() }
     else savedSoon.stop()
     var flick = to && speed !== undefined ? Math.max(0, Math.min(1, (speed - 1.2) / 2.2)) : 0
-    if (to) openW = speed === undefined ? 29 : 17 + 29 * flick
+    if (to) openW = speed === undefined ? 44 : 26 + 44 * flick
     vel = Motion.landing(speed === undefined ? vel : speed * (1 + 0.6 * flick), to - p, to ? openW : closeW)
     if (to === 0 && p <= 0 && vel < 0) vel = 0 // already home
     if (desktop) desktop.setOpen(to === 1, snap)
@@ -1209,7 +1209,7 @@ Item {
   // Taken somewhere, you had better see it happen.
   function land(pace) {
     mark("picked")
-    aim(0, pace ? -1.5 : -6, pace || 41)
+    aim(0, pace ? -2.2 : -9, pace || 60)
   }
   function open(payload) { if (begin()) aim(1) }
   function close() { if (shown) leave() }
@@ -1330,7 +1330,7 @@ Item {
   function maybeReveal() {
     if (!shown || revealed) return
     var l = snap.tuckedUp ? on(cur).concat(tucked) : on(cur)
-    if (thumbs.count >= l.length && !unseen(l).length && backdrop.status !== Image.Loading) uncover()
+    if (thumbs.count >= l.length && !unseen(l, true).length && backdrop.status !== Image.Loading) uncover()
   }
   // Those without a picture come in as they get one.
   function uncover() {
@@ -1367,7 +1367,7 @@ Item {
   Timer {
     id: revealLate
     property bool again: false
-    interval: again ? 250 : root.desktop && root.desktop.waking ? 220 : 150 // woken, the wallpaper has to be read again
+    interval: again ? 160 : root.desktop && root.desktop.waking ? 145 : 100 // woken, the wallpaper has to be read again
     onTriggered: {
       if (root.revealed || !root.shown) return
       if (!again && root.unseen(root.on(root.cur)).some(function(id) { return root.desktop.toplevelFor(id) !== null })) { again = true; restart(); return }
@@ -1407,7 +1407,7 @@ Item {
     stamp = ms
     if (snapping) {
       pull += up
-      if (Math.abs(pull) > 24) { snapping = false; if (pull > 0) { if (target === 0) open() } else if (target === 1) leave() }
+      if (Math.abs(pull) > 16) { snapping = false; if (pull > 0) { if (target === 0) open() } else if (target === 1) leave() }
       return
     }
     if (coasted) {
@@ -1431,7 +1431,7 @@ Item {
   }
   // A quick swipe that goes quiet has been let go: carry it on rather than
   // hang for the 20 to 70 ms the trackpad takes to be sure.
-  Timer { id: flick; interval: 20; onTriggered: if (root.swiping) { root.release(); root.coasted = true; root.back = 0 } }
+  Timer { id: flick; interval: 13; onTriggered: if (root.swiping) { root.release(); root.coasted = true; root.back = 0 } }
   function swipeEnd(cancelled) {
     flick.stop()
     snapping = false
@@ -2204,7 +2204,7 @@ Item {
     if (target !== 1) return false // on the way down it stays as it is
     var to = trayUp ? 1 : 0, f = trayFold, s, busy = false
     if (f.x !== to || f.v !== 0) {
-      s = still ? [0, 0] : Motion.spring(f.x - to, f.v, trayUp ? 23 : 32, dt)
+      s = still ? [0, 0] : Motion.spring(f.x - to, f.v, trayUp ? 35 : 48, dt)
       busy = Math.abs(s[0]) > 0.002 || Math.abs(s[1]) > 0.02
       trayFold = busy ? { x: to + s[0], v: s[1] } : { x: to, v: 0 }
     }
