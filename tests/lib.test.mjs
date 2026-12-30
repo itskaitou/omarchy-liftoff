@@ -85,6 +85,21 @@ test("icons: resolves Omarchy agents, terminals, web apps, TUI entries, and fall
   assert.equal(I.findInIndex(index, ["chat"]), null)
   assert.deepEqual(I.iconCandidates(index, "unknown.app", "Unknown"), ["unknown.app"])
 })
+test("window tags and scratchpad keep the Claude icon when display titles are shortened", () => {
+  const windows = ["one", "two"].map((title, id) => ({ id, cls: "org.omarchy.agent", title: `◆ Claude - ${title}` }))
+  const index = I.buildIndex([{ id: "omarchy-agent-claude", name: "Claude", icon: "omarchy-agent-claude" }])
+  const titles = L.names(windows)
+  assert.deepEqual(titles, { 0: "one", 1: "two" })
+  const root = { titles, iconFor: (...args) => I.iconCandidates(index, ...args)[0] }
+  const qml = readFileSync(new URL("../Liftoff.qml", import.meta.url), "utf8")
+  const bindings = [...qml.matchAll(/\b(icon|source): w \? (root\.iconFor\(w\.cls, [^\n]+?\)) :/g)]
+  assert.deepEqual(bindings.map(([, property]) => property), ["icon", "source"])
+  for (const [, , expression] of bindings) {
+    const icon = new Function("root", "w", "modelData", `return ${expression}`)
+    for (const w of windows) assert.equal(icon(root, w, w.id), "omarchy-agent-claude")
+  }
+})
+
 test("arrow keys", () => {
   const o = at("grid", 1), r = Object.fromEntries(wins.map(w => [w.id, o["w" + w.id]]))
   assert.equal(L.nearest(r, "a", 1, 0), "b"); assert.equal(L.nearest(r, "a", -1, 0), null)

@@ -3120,7 +3120,7 @@ Item {
             z: up ? 810 : away || root.inHand(modelData) || root.aloft[modelData] ? 791 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
-            icon: w ? root.iconFor(w.cls, root.titles[modelData] || w.title, w.initialClass, w.appId) : ""
+            icon: w ? root.iconFor(w.cls, w.title, w.initialClass, w.appId) : ""
             selected: root.ring && root.summon < 0 && root.sel === modelData
             room: Math.max(0, Math.round((away && root.trayOut && root.trayBox.cells[modelData] ? Math.max(b.w, root.trayBox.cells[modelData].w) : b.w) - (below ? 0 : 10)))
             visible: opacity > 0 && room >= 60
@@ -3273,7 +3273,7 @@ Item {
                 Behavior on x { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
                 anchors.verticalCenter: parent.verticalCenter
                 width: pad.fit.side; height: width
-                source: w ? root.iconFor(w.cls, root.titles[modelData] || w.title, w.initialClass, w.appId) : (cls ? root.iconFor(cls) : "")
+                source: w ? root.iconFor(w.cls, w.title, w.initialClass, w.appId) : (cls ? root.iconFor(cls) : "")
                 sourceSize: Qt.size(48, 48)
                 asynchronous: true
                 mipmap: true

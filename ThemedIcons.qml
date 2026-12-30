@@ -1,3 +1,4 @@
+// Adapted from expose.window-overview (MIT); see THIRD_PARTY_NOTICES.md.
 import QtQuick
 import Quickshell
 import Quickshell.Io
