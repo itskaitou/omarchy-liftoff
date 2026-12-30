@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
-const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
+const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL,MODES,mode")
 const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed,capsule,rail,tray,bundle,slideTo,between")
 const N = load("Names.js", "clean,parse,write,set,room,remember,renumber,swap,stale,same,LONGEST,RECENT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
@@ -50,6 +50,36 @@ test("real swipes from the trackpad trial do what was meant", () => {
   // [px at release, px/ms at release, should open]
   for (const [y, v, open] of [[243, 5.93, 1], [462, 11.56, 1], [410, 4.75, 1], [192, 6, 1], [248, 4.54, 1], [201, 0, 1], [-27, 0, 0], [114, .2, 1]])
     assert.equal(M.releaseOpens(M.rubber(y / M.TRAVEL.medium), v * 1000 / M.TRAVEL.medium), !!open, `${y}px at ${v}`)
+})
+test("motion modes: normal preserves upstream defaults, snappy opts in, invalid falls back", () => {
+  assert.deepEqual(M.TRAVEL, { short: 180, medium: 260, long: 380 })
+  const normal = M.mode("normal"), snappy = M.mode("snappy")
+  assert.deepEqual(normal, {
+    open: 17, openKey: 29, close: 32,
+    land: 41, landSpeed: -6, landSlow: -1.5,
+    pan: 28, lag: 22, offset: 32,
+    trayUp: 23, trayDown: 32,
+    snap: 24, travel: { short: 180, medium: 260, long: 380 }
+  })
+  assert.deepEqual(snappy, {
+    open: 26, openKey: 44, close: 48,
+    land: 60, landSpeed: -9, landSlow: -2.2,
+    pan: 42, lag: 33, offset: 48,
+    trayUp: 35, trayDown: 48,
+    snap: 16, travel: { short: 120, medium: 260, long: 380 }
+  })
+  for (const bad of [undefined, null, "", "fast", "SNAPPY", "toString", "constructor", 123, true, {}])
+    assert.deepEqual(M.mode(bad), normal, `fallback for ${String(bad)}`)
+  const settle = (w, v0, dt) => {
+    let x = -1, v = M.landing(v0, 1, w), t = 0
+    while (Math.abs(x) > .001 && t < 2) { [x, v] = M.spring(x, v, w, dt); t += dt; assert.ok(x <= 1e-9, `overshoot ${x}`) }
+    return t
+  }
+  for (const dt of [1 / 60, 1 / 120, 1 / 240, .034]) {
+    assert.ok(settle(snappy.openKey, 0, dt) < settle(normal.openKey, 0, dt), `open faster at dt=${dt}`)
+    assert.ok(settle(snappy.close, 0, dt) < settle(normal.close, 0, dt), `close faster at dt=${dt}`)
+    assert.ok(settle(snappy.land, -snappy.landSpeed, dt) < settle(normal.land, -normal.landSpeed, dt), `land faster at dt=${dt}`)
+  }
 })
 test("names", () => {
   const n = L.names([{ id: 1, cls: "foot", title: "notes · One" }, { id: 2, cls: "foot", title: "notes · Two · B" }, { id: 3, cls: "foot", title: "vim - x.c" }, { id: 4, cls: "chrome", title: "Docs - Google Chrome" }, { id: 5, cls: "x", title: "" }])
