@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <format>
 #include <stdexcept>
 #include <algorithm>
 #include <optional>
@@ -115,7 +116,7 @@ static const Keybinds::SBindMetadata* boundTo(uint32_t keycode, auto&& wanted) {
 
 // Is this whatever key closes a window here? Super + W, unless it was changed.
 static bool closesWindow(uint32_t keycode) {
-    return boundTo(keycode, [](const auto& m) { return m.handler == "HL.Dispatcher(close)"; });
+    return boundTo(keycode, [](const auto& m) { return isCloseBind(m.handler, m.description ? std::string_view{*m.description} : std::string_view{}); });
 }
 
 // Or one that moves a window to a workspace, Super + Shift + a number: which one?
@@ -292,6 +293,19 @@ static int luaRest(lua_State* L) {
     return 0;
 }
 
+// Compute the build's Hyprland ABI hash locally instead of calling PluginAPI.hpp's
+// inline __hyprland_api_get_client_hash(): its static local is STB_GNU_UNIQUE, so a
+// failed load of an older liftoff-*.so after a Hyprland upgrade pins the stale hash
+// for the rest of the session and rejects the freshly rebuilt .so too.
+static std::string buildHash() {
+    auto stripPatch = [](std::string_view v) {
+        const auto dot = v.rfind('.');
+        return dot == std::string_view::npos ? v : v.substr(0, dot);
+    };
+    return std::format("{}_aq_{}_hu_{}_hg_{}_hc_{}_hlg_{}", GIT_COMMIT_HASH, stripPatch(AQUAMARINE_VERSION), stripPatch(HYPRUTILS_VERSION),
+                       stripPatch(HYPRGRAPHICS_VERSION), stripPatch(HYPRCURSOR_VERSION), stripPatch(HYPRLANG_VERSION));
+}
+
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
     return HYPRLAND_API_VERSION;
 }
@@ -303,7 +317,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     // Built for another Hyprland, the structs may not line up. Refuse to load
     // rather than bring the desktop down; the overview works without us.
-    if (std::string{__hyprland_api_get_hash()} != __hyprland_api_get_client_hash())
+    if (std::string{__hyprland_api_get_hash()} != buildHash())
         throw std::runtime_error("[liftoff] built for a different Hyprland, rebuild it");
 
     if (!HyprlandAPI::addLuaFunction(handle, "liftoff", "bind", luaBind) || !HyprlandAPI::addLuaFunction(handle, "liftoff", "set_open", luaSetOpen) ||

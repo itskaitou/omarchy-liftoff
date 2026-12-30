@@ -17,3 +17,9 @@ constexpr int moveSlot(std::string_view name) {
         return 10;
     return name.size() == 1 && name[0] >= '1' && name[0] <= '9' ? name[0] - '0' : 0;
 }
+
+// Whether a keybind closes the focused window: stock Hyprland/Omarchy close
+// dispatchers, or a custom wrapper keeping Omarchy's "Close window" description.
+constexpr bool isCloseBind(std::string_view handler, std::string_view description = {}) {
+    return handler == "HL.Dispatcher(close)" || handler == "killactive" || handler == "HL.Dispatcher(killactive)" || description == "Close window";
+}

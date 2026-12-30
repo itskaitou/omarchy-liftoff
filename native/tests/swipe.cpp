@@ -23,6 +23,15 @@ int main() {
       s.begin(3, 1); s.update(0, 10, 1); s.setOpen(false, 2); OK(s.update(0, 10, 2).message == "update,-20.000,2"); OK(s.end(true, 3).message == "end,1,3"); OK(!s.begin(3, 4).claim); }
     OK(moveSlot("Move window to workspace 4") == 4); OK(moveSlot("Move window silently to workspace 1") == 1); OK(moveSlot("Move window to workspace 10") == 10);
     for (auto s : {"", "Move window to workspace ", "Move window to workspace 0", "Move window to workspace 11", "Move window to workspace 4 ", "Switch to workspace 4", "Move window to scratchpad", "Move window silently", "Move workspace to left monitor"}) OK(!moveSlot(s));
+    OK(isCloseBind("HL.Dispatcher(close)", ""));
+    OK(isCloseBind("HL.Dispatcher(close)", "Anything"));
+    OK(isCloseBind("killactive", ""));
+    OK(isCloseBind("HL.Dispatcher(killactive)", ""));
+    OK(isCloseBind("HL.Dispatcher(exec_cmd)", "Close window"));
+    OK(!isCloseBind("HL.Dispatcher(exec_cmd)", ""));
+    OK(!isCloseBind("HL.Dispatcher(exec_cmd)", "Close all windows"));
+    OK(!isCloseBind("HL.Dispatcher(exec_cmd)", "Capture hovered window"));
+    OK(!isCloseBind("HL.Dispatcher(global)", "Background switcher"));
     std::printf("%d checks, %d failed\n", n, bad);
     return bad != 0;
 }
