@@ -76,6 +76,7 @@ Item {
       property string swipe: "follow"
       property string travel: "medium"
       property string names: "show"
+      property string icons: "normal"
       property string onLogin: "ask"
       property var standby: "auto"
       property string live: "auto"
@@ -678,7 +679,9 @@ Item {
   }
 
   // ---- what is on the desktop
-  function names() { titles = Layout.names(all) }
+  readonly property bool themed: stored.icons === "themed"
+  onThemedChanged: if (snap) names()
+  function names() { titles = Layout.names(all, themed) }
   function win(id) { for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i]; return null }
   function on(ws) { return wins.filter(function(w) { return w.ws === ws }) }
   function hit(w) { return query === "" || (titles[w.id] + " " + w.title + " " + w.cls).toLowerCase().indexOf(query) !== -1 || meant(w.ws) }
@@ -2401,7 +2404,11 @@ Item {
     else putBack(h)
   }
 
-  ThemedIcons { id: themedIcons }
+  Loader {
+    id: themedIcons
+    active: root.themed
+    sourceComponent: ThemedIcons {}
+  }
   property int desktopEntriesRevision: 0
   property var desktopEntryCache: ({ index: null })
   Connections {
@@ -2420,7 +2427,18 @@ Item {
     return root.desktopEntryCache.index
   }
 
+  function normalIconFor(cls) {
+    var entry = cls ? DesktopEntries.heuristicLookup(cls) : null, names = []
+    if (entry && entry.icon) names.push(entry.icon)
+    if (cls) names.push(cls, cls.toLowerCase())
+    var lib = shell ? shell.appLibrary : null
+    if (lib) return lib.iconSource(names)
+    for (var i = 0; i < names.length; i++) { var f = Quickshell.iconPath(names[i], true); if (f) return f }
+    return Quickshell.iconPath("application-x-executable", true)
+  }
+
   function iconFor(cls, title, initialClass, appId) {
+    if (!root.themed || !themedIcons.item) return normalIconFor(cls)
     var names = IconResolver.iconCandidates(root.desktopEntriesIndex(), cls, title, initialClass, appId)
     if (cls) {
       var entry = DesktopEntries.heuristicLookup(cls)
@@ -2435,7 +2453,7 @@ Item {
       if (!name) continue
       if (name.indexOf("file://") === 0 || name.indexOf("image://") === 0) return name
       if (name.charAt(0) === "/") return "file://" + name.split("/").map(encodeURIComponent).join("/")
-      var themed = themedIcons.source(name)
+      var themed = themedIcons.item.source(name)
       if (themed) return themed
     }
     var lib = shell && shell.appLibrary && typeof shell.appLibrary.iconSource === "function" ? shell.appLibrary : null
@@ -2447,7 +2465,7 @@ Item {
       var f = Quickshell.iconPath(names[j], true)
       if (f) return f
     }
-    return themedIcons.source("application-x-executable") || Quickshell.iconPath("application-x-executable", true)
+    return themedIcons.item.source("application-x-executable") || Quickshell.iconPath("application-x-executable", true)
   }
 
   // ---- what it looks like
@@ -3505,6 +3523,7 @@ Item {
           workspaces: root.saved
           names: root.called
           iconFor: root.iconFor
+          themed: root.themed
           wallpaper: panel.wallpaper
           decode: panel.decode
           empty: root.desktop ? root.snap !== null && root.wins.length === 0 && root.desktop.bare() : true

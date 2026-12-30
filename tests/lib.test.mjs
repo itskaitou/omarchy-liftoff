@@ -57,8 +57,17 @@ test("names", () => {
   assert.deepEqual(n, { 1: "One", 2: "Two · B", 3: "vim - x.c", 4: "Docs", 5: "x" })
   const m = L.names([{ id: 1, cls: "x", title: "Notifications / X" }, { id: 2, cls: "c", title: "me/repo: What it is - Google Chrome" }, { id: 3, cls: "f", title: "ssh: a b" }])
   assert.deepEqual([m[1], m[2], m[3]], ["Notifications", "me/repo", "ssh: a b"])
-  const a = L.names([{ id: 1, cls: "org.omarchy.agent", title: "◆ Antigravity" }, { id: 2, cls: "org.omarchy.agent", title: "◇ Codex" }])
-  assert.deepEqual(a, { 1: "Antigravity", 2: "Codex" })
+})
+
+test("icons: normal keeps agent diamonds by default, themed removes them", () => {
+  const qml = readFileSync(new URL("../Liftoff.qml", import.meta.url), "utf8")
+  assert.match(qml, /property string icons: "normal"/)
+  const agents = [{ id: 1, cls: "org.omarchy.agent", title: "◆ Antigravity" }, { id: 2, cls: "org.omarchy.agent", title: "◇ Codex" }]
+  assert.deepEqual(L.names(agents), { 1: "◆ Antigravity", 2: "◇ Codex" })
+  assert.deepEqual(L.names(agents, true), { 1: "Antigravity", 2: "Codex" })
+  const space = { layout: { class: agents[0].cls, title: agents[0].title } }
+  assert.equal(L.listed(space)[0].name, "◆ Antigravity")
+  assert.equal(L.listed(space, true)[0].name, "Antigravity")
 })
 
 test("icons: resolves Omarchy agents, terminals, web apps, TUI entries, and fallbacks", () => {
@@ -88,7 +97,7 @@ test("icons: resolves Omarchy agents, terminals, web apps, TUI entries, and fall
 test("window tags and scratchpad keep the Claude icon when display titles are shortened", () => {
   const windows = ["one", "two"].map((title, id) => ({ id, cls: "org.omarchy.agent", title: `◆ Claude - ${title}` }))
   const index = I.buildIndex([{ id: "omarchy-agent-claude", name: "Claude", icon: "omarchy-agent-claude" }])
-  const titles = L.names(windows)
+  const titles = L.names(windows, true)
   assert.deepEqual(titles, { 0: "one", 1: "two" })
   const root = { titles, iconFor: (...args) => I.iconCandidates(index, ...args)[0] }
   const qml = readFileSync(new URL("../Liftoff.qml", import.meta.url), "utf8")

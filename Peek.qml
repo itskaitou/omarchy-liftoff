@@ -11,11 +11,12 @@ Column {
   property bool many: false
   property var strings
   property var iconFor
+  property bool themed: false
   property url wallpaper
   property size decode
   property color ink
   property color faint
-  readonly property var windows: spaces.reduce(function(l, s) { return l.concat(Layout.listed(s)) }, [])
+  readonly property var windows: spaces.reduce(function(l, s) { return l.concat(Layout.listed(s, root.themed)) }, [])
   readonly property int most: 8 // rows; the rest are counted
   readonly property int columns: spaces.length === 1 ? 1 : spaces.length === 2 || spaces.length === 4 ? 2 : 3
   spacing: Style.space(8)
@@ -32,7 +33,7 @@ Column {
     active: !root.many && root.spaces.length > 0
     visible: active
     width: parent.width; height: Math.round(width / 1.6)
-    sourceComponent: Mini { space: root.spaces[0]; tagged: true; iconFor: root.iconFor; wallpaper: root.wallpaper; decode: root.decode }
+    sourceComponent: Mini { space: root.spaces[0]; tagged: true; iconFor: root.iconFor; themed: root.themed; wallpaper: root.wallpaper; decode: root.decode }
   }
   Column {
     visible: !root.many
@@ -95,7 +96,7 @@ Column {
           Words { id: digit; text: Commons.I18n.formatNumber(cell.modelData.slot); font.bold: true }
           Words { width: parent.width - digit.width - parent.spacing; text: cell.modelData.name || ""; color: root.ink; font.bold: true }
         }
-        Mini { width: parent.width; height: Math.round(width / 1.6); space: cell.modelData; tagged: root.columns === 1; iconFor: root.iconFor; wallpaper: root.wallpaper; decode: root.decode }
+        Mini { width: parent.width; height: Math.round(width / 1.6); space: cell.modelData; tagged: root.columns === 1; iconFor: root.iconFor; themed: root.themed; wallpaper: root.wallpaper; decode: root.decode }
       }
     }
   }

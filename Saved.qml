@@ -15,6 +15,7 @@ BorderSurface {
   property var names: ({})     // what the workspaces there are now are called
   property bool empty: false   // there is nothing to save
   property var iconFor: function(cls) { return "" }
+  property bool themed: false
   property url wallpaper
   property size decode
   signal summoned(var session, bool replace)
@@ -157,7 +158,7 @@ BorderSurface {
       x: Style.space(10); y: fold.head + fold.gap
       width: fold.width - 2 * x
       opacity: item ? Math.min(1, fold.grown / Math.max(1, item.implicitHeight)) : 0
-      sourceComponent: Peek { spaces: fold.spaces; many: fold.many; strings: root.strings; iconFor: root.iconFor; wallpaper: root.wallpaper; decode: root.decode; ink: root.ink; faint: root.faint }
+      sourceComponent: Peek { spaces: fold.spaces; many: fold.many; strings: root.strings; iconFor: root.iconFor; themed: root.themed; wallpaper: root.wallpaper; decode: root.decode; ink: root.ink; faint: root.faint }
     }
   }
 

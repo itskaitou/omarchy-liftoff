@@ -12,10 +12,11 @@ Item {
   property var space: ({})
   property bool tagged: false
   property var iconFor
+  property bool themed: false
   property url wallpaper
   property size decode
   readonly property var named: {
-    var l = Layout.listed(space), o = [], i = 0
+    var l = Layout.listed(space, root.themed), o = [], i = 0
     // one for every tile, past those behind it
     while (i < l.length) { o.push(l[i].name); i += 1 + l[i].more }
     return o
