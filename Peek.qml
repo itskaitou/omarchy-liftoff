@@ -48,7 +48,7 @@ Column {
           id: icon
           anchors.verticalCenter: parent.verticalCenter
           width: Style.space(15); height: width
-          source: root.iconFor(line.modelData.cls)
+          source: root.iconFor(line.modelData.cls, line.modelData.title)
           sourceSize: Qt.size(48, 48)
           asynchronous: true
           mipmap: true

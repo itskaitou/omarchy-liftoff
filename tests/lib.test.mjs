@@ -109,6 +109,24 @@ test("window tags and scratchpad keep the Claude icon when display titles are sh
   }
 })
 
+test("Saved: Mini and Peek resolve agent icons from original titles, not shortened labels", () => {
+  const leaf = { class: "org.omarchy.agent", title: "◆ Claude - one" }
+  const space = { layout: { ...leaf, tabs: [{ ...leaf, title: "◆ Claude - two" }] } }
+  const rows = L.listed(space, true)
+  assert.deepEqual(rows.map(w => w.name), ["one", "two"])
+  const index = I.buildIndex([{ id: "omarchy-agent-claude", name: "Claude", icon: "omarchy-agent-claude" }])
+  const root = { iconFor: (...args) => I.iconCandidates(index, ...args)[0] }
+  for (const [file, count] of [["Mini", 2], ["Peek", 1]]) {
+    const qml = readFileSync(new URL(`../${file}.qml`, import.meta.url), "utf8")
+    const calls = qml.match(/root\.iconFor\([^)]+\)/g)
+    assert.equal(calls.length, count)
+    for (const call of calls) {
+      const icon = new Function("root", "tile", "line", `return ${call}`)
+      assert.equal(icon(root, { modelData: { leaf } }, { modelData: rows[1] }), "omarchy-agent-claude")
+    }
+  }
+})
+
 test("arrow keys", () => {
   const o = at("grid", 1), r = Object.fromEntries(wins.map(w => [w.id, o["w" + w.id]]))
   assert.equal(L.nearest(r, "a", 1, 0), "b"); assert.equal(L.nearest(r, "a", -1, 0), null)
