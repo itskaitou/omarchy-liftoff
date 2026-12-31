@@ -199,6 +199,7 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 - `Super` + drag works too, the way it does on the desktop. That also needs the Hyprland plugin.
 - Without the Hyprland plugin, a window that closes by itself at the wrong moment while the overview is up can take the shell down with it, because of a fault in Hyprland. And what you type the moment you land can go to the window under the pointer first. The plugin mends both.
 - It opens on the screen in use and shows that screen's workspaces.
+- The numbers along the top look like your bar: solid, glassy or clear, whichever `omarchy bar background` says. Their text changes color where it could not be read otherwise.
 - Tested on Hyprland 0.57.2.
 
 ## Remove

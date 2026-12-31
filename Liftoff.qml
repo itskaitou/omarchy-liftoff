@@ -2416,6 +2416,13 @@ Item {
   // ---- what it looks like
   property alias paper: paper
   Wallpaper { id: paper }
+  BarLook {
+    id: bar
+    config: root.shell ? root.shell.barConfig : null
+    wallpaper: paper.source
+    screen: root.snap ? Qt.size(panel.width, panel.height) : Qt.size(1, 1)
+    spot: Qt.rect(root.rail.sx - 4, root.rail.y - 4, root.rail.total + 8, root.rail.h + 8)
+  }
   OverlayWindow {
     id: panel
     shown: root.shown || root.standby
@@ -3175,13 +3182,32 @@ Item {
           width: r.total; height: r.h
           opacity: root.labels
           visible: opacity > 0.01
-          RectangularShadow { anchors { fill: parent; margins: -4 } blur: 18; offset.y: 4; color: Qt.rgba(0, 0, 0, 0.16) }
+          // It looks like the bar: solid, glass or clear, whichever that is.
+          readonly property bool solid: bar.look === "opaque"
+          readonly property color ink: bar.ink
+          readonly property color faint: Qt.alpha(ink, solid ? 0.45 : 0.65)
+          readonly property color marked: solid ? Commons.Color.accent : ink // an accent is made for the theme's background
+          RectangularShadow { visible: bar.look !== "none"; anchors { fill: parent; margins: -4 } blur: 18; offset.y: 4; color: Qt.rgba(0, 0, 0, 0.16) }
+          RectangularShadow { visible: bar.mist; anchors { fill: parent; margins: -4 } blur: 22; spread: 10; color: Qt.alpha(Commons.Color.bar.background, 0.62) }
+          Loader {
+            anchors { fill: parent; margins: -4 }
+            active: bar.look === "glassy" && !root.asleep
+            sourceComponent: Glass {
+              wallpaper: panel.wallpaper
+              decode: panel.decode
+              screen: Qt.size(panel.width, panel.height)
+              at: Qt.point(railBox.r.sx - 4, railBox.r.y - 4)
+              dpr: panel.devicePixelRatio
+              blur: bar.blur
+              radius: Style.cornerRadius
+            }
+          }
           Rectangle {
             anchors { fill: parent; margins: -4 }
             radius: Style.cornerRadius
-            color: Qt.alpha(Commons.Color.background, 0.86)
-            border.width: 1
-            border.color: Qt.alpha(Commons.Color.foreground, 0.18)
+            color: bar.fill
+            border.width: railBox.solid ? 1 : 0
+            border.color: Qt.alpha(railBox.ink, 0.18)
           }
           Rectangle {
             // glides along to the number you are at
@@ -3192,11 +3218,11 @@ Item {
             Behavior on x { enabled: railBox.aimed > 0; NumberAnimation { duration: Style.duration(80); easing.type: Easing.OutCubic } }
             width: railBox.r.w; height: railBox.r.h
             radius: Style.cornerRadius
-            color: railBox.taking ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, 0.12)
+            color: railBox.taking ? Commons.Color.accent : Qt.alpha(railBox.ink, 0.12)
             opacity: n ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Style.duration(70) } }
           }
-          Rectangle { x: railBox.r.line - railBox.r.sx; y: (parent.height - height) / 2; width: 1; height: Style.space(22); color: Qt.alpha(Commons.Color.foreground, 0.22) }
+          Rectangle { x: railBox.r.line - railBox.r.sx; y: (parent.height - height) / 2; width: 1; height: Style.space(22); color: Qt.alpha(railBox.ink, 0.22) }
           Rectangle {
             // S, the scratchpad: with what is on it, and lit up for as long as there is something to drop
             id: pad
@@ -3207,15 +3233,15 @@ Item {
             readonly property bool open: root.trayUp || (!railBox.taking && railBox.aimed === root.tray)
             readonly property bool sought: root.query !== "" && root.tucked.some(root.hit)
             readonly property bool used: root.trayAll > 0 || open || taking
-            readonly property color ink: hot ? Commons.Color.background : taking || sought ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 1 : 0.45)
+            readonly property color ink: hot ? Commons.Color.background : taking || sought ? railBox.marked : used ? railBox.ink : railBox.faint
             width: railBox.r.sw; height: railBox.r.h
             radius: Style.cornerRadius
             scale: hot ? 1.1 : taking && !own ? 1.04 : 1
             Behavior on scale { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
-            color: hot ? Commons.Color.accent : taking ? Qt.alpha(Commons.Color.accent, 0.14) : open ? Qt.alpha(Commons.Color.foreground, 0.14) : "transparent"
+            color: hot ? Commons.Color.accent : taking ? Qt.alpha(Commons.Color.accent, 0.14) : open ? Qt.alpha(railBox.ink, 0.14) : "transparent"
             Behavior on color { ColorAnimation { duration: Style.duration(70) } }
             border.width: taking || sought ? 2 : 1
-            border.color: taking || sought ? Commons.Color.accent : root.snap !== null && root.snap.tuckedUp ? Commons.Color.foreground : "transparent"
+            border.color: taking || sought ? Commons.Color.accent : root.snap !== null && root.snap.tuckedUp ? railBox.ink : "transparent"
             Text {
               x: root.trayAll > 0 ? Style.space(9) : (parent.width - width) / 2
               anchors.verticalCenter: parent.verticalCenter
@@ -3267,16 +3293,16 @@ Item {
               readonly property bool own: railBox.taking && root.held.ws === n
               readonly property bool hot: railBox.taking && railBox.aimed === n
               readonly property bool lit: root.spots.indexOf(n) !== -1
-              readonly property color ink: hot || lit || (here && !own) ? Commons.Color.background : own ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, used ? 1 : 0.45)
+              readonly property color ink: hot || lit ? Commons.Color.background : here && !own ? bar.paper : own ? railBox.marked : used ? railBox.ink : railBox.faint
               x: railBox.first + index * (railBox.r.w + railBox.r.gap)
               width: railBox.r.w; height: railBox.r.h
               opacity: root.snap !== null && root.desktop && root.desktop.elsewhere(n) ? 0.3 : 1
               Rectangle {
                 anchors.fill: parent
                 radius: Style.cornerRadius
-                color: cell.lit ? Commons.Color.accent : cell.here && !cell.hot && !cell.own ? Commons.Color.foreground : "transparent"
+                color: cell.lit ? Commons.Color.accent : cell.here && !cell.hot && !cell.own ? railBox.ink : "transparent"
                 border.width: cell.own ? 2 : 1
-                border.color: cell.own ? Commons.Color.accent : railBox.taking && !cell.used && !cell.hot ? Qt.alpha(Commons.Color.foreground, 0.3) : "transparent"
+                border.color: cell.own ? Commons.Color.accent : railBox.taking && !cell.used && !cell.hot ? Qt.alpha(railBox.ink, 0.3) : "transparent"
               }
               Text {
                 anchors { horizontalCenter: parent.horizontalCenter; verticalCenter: parent.verticalCenter; verticalCenterOffset: cell.count ? -3 : 0 }
