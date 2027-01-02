@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL,MODES,mode")
-const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,tiles,listed,capsule,rail,tray,bundle,slideTo,between")
+const L = load("Layout.js", "compute,cut,seen,names,nearest,nest,without,insert,grid,stops,tiles,listed,capsule,rail,tray,bundle,slideTo,between")
 const N = load("Names.js", "clean,parse,write,set,room,remember,renumber,swap,stale,same,LONGEST,RECENT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
@@ -257,4 +257,33 @@ test("scratchpad: from S to the tray there is a way", () => {
   const s = { x: 500, y: 40, w: 44, h: 32 }, t = { x: 679, y: 84, w: 242, h: 200 }
   for (let i = 0; i <= 20; i++) assert.ok(L.between(s, t, 522 + (800 - 522) * i / 20, 56 + (120 - 56) * i / 20), "straight across")
   for (const [x, y] of [[480, 56], [1000, 50], [522, 200], [800, 300]]) assert.ok(!L.between(s, t, x, y), `${x},${y}`)
+})
+
+test("scrolled off its workspace: cut off there, wherever that is shown", () => {
+  // ten columns, scrolled to each of them in turn, with workspaces on both sides
+  for (const view of ["grid", "strip"]) for (const ids of [[4, 5, 6], [1, 2, 3, 4, 5, 6, 7, 8]]) for (let at = 0; at < 10; at++) for (const p of [0, .3, 1]) {
+    const row = [...Array(10)].map((_, i) => ({ id: "s" + i, ws: 5, x: (i - at) * 794 + 12, y: 12, w: 782, h: 981 }))
+    const o = L.compute({ view, p, cur: 5, look: 5, area, ids, wins: row }), q = o.p5
+    let some = 0
+    for (const w of row) {
+      const s = L.seen(o["w" + w.id], L.cut(w, area))
+      assert.ok(s.x >= q.x - .01 && s.y >= q.y - .01 && s.x + s.w <= q.x + q.nw * q.k + .01 && s.y + s.h <= q.y + q.nh * q.k + .01, JSON.stringify({ view, at, p, s, q }))
+      assert.ok(s.w >= 0 && s.h >= 0)
+      const there = Math.max(0, Math.min(area.w, w.x + w.w) - Math.max(0, w.x))
+      near(s.w, there * q.k, "as wide as on the desktop"); if (there) some++
+    }
+    assert.ok(some >= 1 && some <= 3)
+  }
+})
+test("cut off on every side, and not at all when it is all there", () => {
+  const f = { w: 1600, h: 1000 }, r = { x: 100, y: 50, k: .5, nw: 400, nh: 300, o: 1 }, c = (x, y, w = 400, h = 300) => L.cut({ x, y, w, h }, f)
+  assert.equal(c(0, 0), null); assert.equal(c(1200, 700), null); assert.equal(c(-1, -1), null)
+  const box = (x, y) => { const s = L.seen({ ...r, x: x * .5, y: y * .5 }, c(x, y)); return [s.x, s.y, s.w, s.h] }
+  assert.deepEqual(box(-100, 10), [0, 5, 150, 150]); assert.deepEqual(box(1500, 10), [750, 5, 50, 150])
+  assert.deepEqual(box(10, -100), [5, 0, 200, 100]); assert.deepEqual(box(10, 900), [5, 450, 200, 50])
+  // out of sight, however far: a line on that edge
+  for (const far of [400, 500, 9000]) { assert.deepEqual(box(-far, 10), [0, 5, 0, 150]); assert.deepEqual(box(1200 + far, 10), [800, 5, 0, 150]) }
+  for (const [x, y] of [[-9000, 10], [9000, 10], [10, 9000], [10, -9000]]) { const q = c(x, y); assert.ok(q.r - q.l === 0 || q.b - q.t === 0) }
+  // wider than the screen: both sides
+  const q = L.cut({ x: -200, y: 0, w: 2400, h: 1000 }, f); assert.deepEqual([q.l, q.r], [200, 1800])
 })

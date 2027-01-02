@@ -993,6 +993,11 @@ Item {
   }
   function box(k) { var d = disp[k]; return d ? { x: d.x, y: d.y, w: d.nw * d.k, h: d.nh * d.k, o: d.o } : { x: 0, y: 0, w: 0, h: 0, o: 0 } }
 
+  // A window as far as it is to be seen on its workspace, or all of it where it is by itself.
+  function single(w) { return prefs.view === "spread" || w.ws === tray || inHand(w.id) || aloft[w.id] === true }
+  function cutOf(w) { return !w || !snap || w.ws === tray ? null : Layout.cut(w, snap.area) }
+  function sight(id) { var d = disp["w" + id], w = win(id); return d ? Layout.seen(d, w && !single(w) ? cutOf(w) : null) : box("w" + id) }
+
   FrameAnimation {
     id: tick
     running: false
@@ -1463,7 +1468,7 @@ Item {
     if (there && there.ws === tray) trayAt = tucked.indexOf(there)
     if (!ring || (there && here && (there.ws === tray) !== (here.ws === tray))) { ring = true; ringOff = null }
     else if (id !== sel && sel && !still) {
-      var a = box("w" + sel), b = box("w" + id), z = ringOff, n = { v: {} }
+      var a = sight(sel), b = sight(id), z = ringOff, n = { v: {} }
       for (var i = 0; i < 4; i++) { var e = "xywh"[i]; n[e] = a[e] + (z ? z[e] : 0) - b[e]; n.v[e] = z ? z.v[e] : 0 }
       ringOff = n
     }
@@ -1486,7 +1491,13 @@ Item {
     if (at && at.ws === tray) { sel = favourite(look); at = null } // that is folded away
     if (!ring && sel) { select(sel); return true }
     var r = {}
-    wins.forEach(function(w) { if (hit(w) || w.id === sel) r[w.id] = raw["w" + w.id] })
+    // By what is to be seen of them: one scrolled out of sight is not there to go to.
+    wins.forEach(function(w) {
+      var q = raw["w" + w.id]
+      if (!q || !(hit(w) || w.id === sel)) return
+      var s = Layout.seen(q, single(w) ? null : cutOf(w))
+      if (w.id === sel || (s.w > 0 && s.h > 0)) r[w.id] = { x: s.x, y: s.y, k: 1, nw: s.w, nh: s.h }
+    })
     if (!sel) { for (var first in r) { select(first); return true } return dy < 0 && trayInto() }
     var to = Layout.nearest(r, sel, dx, dy)
     if (to) { select(to); reveal(win(to).ws) }
@@ -1569,8 +1580,8 @@ Item {
     if (covers(x, y)) return trayWindowAt(x, y)
     var best = null
     wins.forEach(function(w) {
-      var b = box("w" + w.id)
-      if (b.o < 0.5 || !inside(b, x, y)) return
+      var b = sight(w.id)
+      if (b.o < 0.5 || !(b.w > 0 && b.h > 0) || !inside(b, x, y)) return
       // Floating windows, then the most recently used, are on top.
       if (!best || (w.floating && !best.floating) || (w.floating === best.floating && w.order < best.order)) best = w
     })
@@ -1989,7 +2000,7 @@ Item {
       return
     }
     if (!h.moved) {
-      if (h.id && inside(box("w" + h.id), x, y)) pick(h.id)
+      if (h.id && inside(sight(h.id), x, y)) pick(h.id)
       return
     }
     var at = resting(h), to = h.over
@@ -2597,7 +2608,9 @@ Item {
             // Before you go up the others are as large as the desktop too, but not to be seen.
             near: root.p > 0.98 || lifted || several || (w !== null && w.ws === (root.target === 0 && root.shown ? root.pointed : root.cur))
             turn: root.turns > index || (root.shown && w !== null && (w.ws === root.cur || (away && root.snap.tuckedUp)))
-            within: r !== null && r.o > 0.004 && r.x < panel.width && r.y < panel.height && r.x + r.nw * r.k > 0 && r.y + r.nh * r.k > 0
+            cut: root.cutOf(w)
+            whole: w !== null && root.single(w)
+            within: r !== null && (!cut || whole || (cut.r > cut.l && cut.b > cut.t)) && r.o > 0.004 && r.x < panel.width && r.y < panel.height && r.x + r.nw * r.k > 0 && r.y + r.nh * r.k > 0
             live: root.shown && root.revealed && (root.prefs.live === "all" || (w !== null && w.ws === root.pointed) || lifted || several) && (!away || root.trayUp || root.snap.tuckedUp || lifted || several || root.aloft[modelData] === true) && !(root.desktop && root.desktop.parting[modelData])
             dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
@@ -2914,7 +2927,7 @@ Item {
           border.width: 3
           border.color: Commons.Color.accent
           radius: Style.cornerRadius
-          readonly property var b: root.box("w" + root.sel)
+          readonly property var b: root.sight(root.sel)
           property var o: null
           Connections { target: root; function onRingMoved() { ringBox.o = root.ringOff ? { x: root.ringOff.x, y: root.ringOff.y, w: root.ringOff.w, h: root.ringOff.h } : null } }
           x: b.x + (o ? o.x : 0) - 3; y: b.y + (o ? o.y : 0) - 3
@@ -3079,7 +3092,7 @@ Item {
           Tag {
             required property string modelData
             readonly property var w: root.win(modelData)
-            readonly property var b: root.box("w" + modelData)
+            readonly property var b: root.sight(modelData)
             readonly property bool away: w !== null && w.ws === root.tray
             readonly property Item place: away && root.inTray(modelData) ? trayWorld : world
             onPlaceChanged: parent = place
@@ -3093,7 +3106,8 @@ Item {
             icon: w ? root.iconFor(w.cls) : ""
             selected: root.ring && root.summon < 0 && root.sel === modelData
             room: Math.max(0, Math.round((away && root.trayOut && root.trayBox.cells[modelData] ? Math.max(b.w, root.trayBox.cells[modelData].w) : b.w) - (below ? 0 : 10)))
-            visible: opacity > 0 && room >= 60
+            // Not of one that is cut off to less than its name is high: that would stick out of the workspace.
+            visible: opacity > 0 && room >= 60 && (below || b.h >= height + 12 || b.h >= root.box("w" + modelData).h - 1)
             opacity: root.labels * b.o * (w !== null && root.lit(w.ws) ? 1 : root.quiet) * (w !== null ? root.coming[modelData] ? 0 : root.veil(w.ws) : 1) * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
             x: Math.round(b.x + (b.w - width) / 2)
             y: Math.round(below ? b.y + b.h + 6 : b.y + b.h - height - 6)
@@ -3108,7 +3122,7 @@ Item {
           property string whom: ""
           property int many: 1
           onSChanged: if (s && s.back) { whom = s.go; many = s.ids.length }
-          readonly property var b: root.box("w" + whom)
+          readonly property var b: root.sight(whom)
           readonly property var a: panel.area
           z: 948
           width: whyText.implicitWidth + Style.space(32); height: Style.space(42)
