@@ -189,6 +189,7 @@ Your own go next to your rules, as `~/.config/omarchy/liftoff-tidy/writing.md` a
 - A click on a title bar goes to that workspace after a short moment, in case it is half of a double click. A click below it goes at once.
 - It stands by, unseen, so a swipe starts at once. That costs graphics memory and no CPU, and it steps aside while something is fullscreen.
 - Not used for five minutes, it gives that memory back, and the next swipe starts a little later. With 12 GB of memory or less that is after one minute, with 6 GB or less right away. `"standby"` in `~/.config/omarchy/liftoff.json` is after how many minutes: `0` for right away, `"always"` for never.
+- `"icons": "normal"` (the default) keeps the standard icons and agent title diamonds. Set `"icons": "themed"` in the same file for Omarchy icons and titles without `◆` or `◇`. Changes take effect without restarting the shell.
 - With 6 GB of memory or less, only the workspace you point at is live, and the others show how they were when you swiped up. `"live"` in the same file decides it for any computer: `"all"` or `"pointed"`.
 - `"motion"` in the same file is `"normal"` by default; `"snappy"` uses faster springs, a shorter snap threshold and a shorter *Short* finger travel.
 - The Hyprland plugin only fits the Hyprland it was built for. After an update it is built again at the next login.

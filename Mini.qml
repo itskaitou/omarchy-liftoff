@@ -12,10 +12,11 @@ Item {
   property var space: ({})
   property bool tagged: false
   property var iconFor
+  property bool themed: false
   property url wallpaper
   property size decode
   readonly property var named: {
-    var l = Layout.listed(space), o = [], i = 0
+    var l = Layout.listed(space, root.themed), o = [], i = 0
     // one for every tile, past those behind it
     while (i < l.length) { o.push(l[i].name); i += 1 + l[i].more }
     return o
@@ -66,7 +67,7 @@ Item {
           readonly property real room: Math.min(tile.width, tile.height - (tile.says ? Style.space(28) : 0))
           anchors { centerIn: parent; verticalCenterOffset: tile.says ? -Style.space(13) : 0 }
           width: Math.round(Math.max(8, Math.min(room * 0.5, Style.space(root.tagged ? 40 : 18)))); height: width
-          source: root.iconFor(tile.modelData.leaf.class)
+          source: root.iconFor(tile.modelData.leaf.class, tile.modelData.leaf.title)
           sourceSize: Qt.size(96, 96)
           asynchronous: true
           mipmap: true
@@ -75,7 +76,7 @@ Item {
           visible: tile.says
           anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: Style.space(5) }
           name: root.named[tile.index] || ""
-          icon: tile.width >= Style.space(120) ? root.iconFor(tile.modelData.leaf.class) : ""
+          icon: tile.width >= Style.space(120) ? root.iconFor(tile.modelData.leaf.class, tile.modelData.leaf.title) : ""
           room: Math.round(tile.width - Style.space(10))
         }
       }

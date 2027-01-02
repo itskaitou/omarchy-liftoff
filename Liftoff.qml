@@ -7,6 +7,7 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "lib/IconResolver.js" as IconResolver
 import "lib/Layout.js" as Layout
 import "lib/Motion.js" as Motion
 import "lib/Names.js" as Names
@@ -75,6 +76,7 @@ Item {
       property string swipe: "follow"
       property string travel: "medium"
       property string names: "show"
+      property string icons: "normal"
       property string onLogin: "ask"
       property var standby: "auto"
       property string live: "auto"
@@ -680,7 +682,9 @@ Item {
   }
 
   // ---- what is on the desktop
-  function names() { titles = Layout.names(all) }
+  readonly property bool themed: stored.icons === "themed"
+  onThemedChanged: if (snap) names()
+  function names() { titles = Layout.names(all, themed) }
   function win(id) { for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i]; return null }
   function on(ws) { return wins.filter(function(w) { return w.ws === ws }) }
   function hit(w) { return query === "" || (titles[w.id] + " " + w.title + " " + w.cls).toLowerCase().indexOf(query) !== -1 || meant(w.ws) }
@@ -2414,7 +2418,30 @@ Item {
     else putBack(h)
   }
 
-  function iconFor(cls) {
+  Loader {
+    id: themedIcons
+    active: root.themed
+    sourceComponent: ThemedIcons {}
+  }
+  property int desktopEntriesRevision: 0
+  property var desktopEntryCache: ({ index: null })
+  Connections {
+    target: DesktopEntries.applications
+    function onValuesChanged() {
+      root.desktopEntryCache.index = null
+      root.desktopEntriesRevision++
+    }
+  }
+  function desktopEntriesIndex() {
+    var _rev = root.desktopEntriesRevision
+    if (!root.desktopEntryCache.index) {
+      var entries = DesktopEntries.applications ? DesktopEntries.applications.values : []
+      root.desktopEntryCache.index = IconResolver.buildIndex(entries)
+    }
+    return root.desktopEntryCache.index
+  }
+
+  function normalIconFor(cls) {
     var entry = cls ? DesktopEntries.heuristicLookup(cls) : null, names = []
     if (entry && entry.icon) names.push(entry.icon)
     if (cls) names.push(cls, cls.toLowerCase())
@@ -2422,6 +2449,37 @@ Item {
     if (lib) return lib.iconSource(names)
     for (var i = 0; i < names.length; i++) { var f = Quickshell.iconPath(names[i], true); if (f) return f }
     return Quickshell.iconPath("application-x-executable", true)
+  }
+
+  function iconFor(cls, title, initialClass, appId) {
+    if (!root.themed || !themedIcons.item) return normalIconFor(cls)
+    var names = IconResolver.iconCandidates(root.desktopEntriesIndex(), cls, title, initialClass, appId)
+    if (cls) {
+      var entry = DesktopEntries.heuristicLookup(cls)
+      if (entry && entry.icon && names.indexOf(entry.icon) === -1) {
+        var rawIdx = names.indexOf(cls)
+        if (rawIdx >= 0) names.splice(rawIdx, 0, entry.icon)
+        else names.push(entry.icon)
+      }
+    }
+    for (var i = 0; i < names.length; i++) {
+      var name = String(names[i] || "").trim()
+      if (!name) continue
+      if (name.indexOf("file://") === 0 || name.indexOf("image://") === 0) return name
+      if (name.charAt(0) === "/") return "file://" + name.split("/").map(encodeURIComponent).join("/")
+      var themed = themedIcons.item.source(name)
+      if (themed) return themed
+    }
+    var lib = shell && shell.appLibrary && typeof shell.appLibrary.iconSource === "function" ? shell.appLibrary : null
+    if (lib) {
+      var libUrl = lib.iconSource(names)
+      if (libUrl) return libUrl
+    }
+    for (var j = 0; j < names.length; j++) {
+      var f = Quickshell.iconPath(names[j], true)
+      if (f) return f
+    }
+    return themedIcons.item.source("application-x-executable") || Quickshell.iconPath("application-x-executable", true)
   }
 
   // ---- what it looks like
@@ -3103,7 +3161,7 @@ Item {
             z: up ? 810 : away || root.inHand(modelData) || root.aloft[modelData] ? 791 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
-            icon: w ? root.iconFor(w.cls) : ""
+            icon: w ? root.iconFor(w.cls, w.title, w.initialClass, w.appId) : ""
             selected: root.ring && root.summon < 0 && root.sel === modelData
             room: Math.max(0, Math.round((away && root.trayOut && root.trayBox.cells[modelData] ? Math.max(b.w, root.trayBox.cells[modelData].w) : b.w) - (below ? 0 : 10)))
             // Not of one that is cut off to less than its name is high: that would stick out of the workspace.
@@ -3276,7 +3334,7 @@ Item {
                 Behavior on x { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
                 anchors.verticalCenter: parent.verticalCenter
                 width: pad.fit.side; height: width
-                source: cls ? root.iconFor(cls) : ""
+                source: w ? root.iconFor(w.cls, w.title, w.initialClass, w.appId) : (cls ? root.iconFor(cls) : "")
                 sourceSize: Qt.size(48, 48)
                 asynchronous: true
                 mipmap: true
@@ -3508,6 +3566,7 @@ Item {
           workspaces: root.saved
           names: root.called
           iconFor: root.iconFor
+          themed: root.themed
           wallpaper: panel.wallpaper
           decode: panel.decode
           empty: root.desktop ? root.snap !== null && root.wins.length === 0 && root.desktop.bare() : true
